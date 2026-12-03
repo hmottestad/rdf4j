@@ -16,6 +16,7 @@ Each row below compares variants within the same experiment. Elapsed times are m
 | 14.56M-statement out-degree histogram, introduce indexed grouped counts | 6.778 → 2.157 s | 7.088 → 2.871 GB |
 | Same histogram, fuse the nested counts | 1.832 → 0.388 s | 2.607 → 0.324 GB |
 | Same fused histogram, reuse the exact cursor's key buffers | 0.388 → 0.391 s | 324.35 → 3.98 MB |
+| Predicate selectivity, count distinct subjects and objects in two ordinary index orders | 11.145 → 1.115 s | 6.907 GB → 4.49 MB |
 
 In every fork the compact iterator produced 21,600,000 rows and the same lexical checksum (4,195,924,284,927,206,724). Elapsed time improved in all three pairs, by 2.9% to 8.0%. Median query-thread CPU fell from 20.864 s to 19.126 s. Median GC time rose from 153 ms to 243 ms and the sum of per-pool peaks rose from 3.725 GB to 3.833 GB. The latter can include peaks at different times. See `logs/full-iterator-terms` under the campaign directory for the per-fork logs. A separate recording of ten 10,000-award term reads sampled zero linked-map entries allocated by result expansion. Canonical binding creation and OPTIONAL replay accounted for 42.7% and 36.2% of sampled allocation, respectively.
 
@@ -24,6 +25,8 @@ All 27 runs of the three-way histogram comparison returned the original 24 order
 The full-term improvement also carries over to the repository's SPARQL JSON writer. On 4,096 awards it emitted exactly 1,633,990,235 bytes with SHA-256 `273ffa9f1b77177cbd9fd93e0e117f3de7473dff02461e6f80769dba7702d1ce` from both evaluators. The 442,368-row serialization allocated 1.384 GB with the ordinary iterator and 0.972 GB with the compact iterator. This single pair verifies output and allocation. See `logs/json-digest-4096` under the campaign directory.
 
 For class linkage, the final bounded probe cache uses the exact prepared statement and pinned snapshot. Admission needs a repeated canonical input ID, and publication needs a fully consumed physical probe. Custom accessors keep ordinary evaluation. The cache yielded all 56 ordered typed rows in four alternating baseline and candidate JVMs. Median time fell from 9.040 s to 8.055 s (10.9%), CPU from 9.024 s to 8.037 s, and allocation from 15.300 GB to 13.869 GB. Selective queries took about 0.24 ms longer in the control, and the unique-key control still opened the physical lookup 32,768 times. Reentrant close and cancellation during a replay checkpoint have focused regression coverage. Raw results are in `/private/tmp/rdf4j-q8-bound-probe.xlXJRV/q8-matched-final`.
+
+The predicate selectivity query grouped by predicate and computed the statement count plus two different DISTINCT counts. The two index cursors align on the encoded group key and count the 14,561,110 statements once. They visited 10,579,509 predicate/subject pairs and 4,595,077 predicate/object pairs. All 18 timed or warm-up evaluations produced the same 116 ordered, typed rows. Query-thread CPU fell from 10.224 s to 1.115 s. With incomplete indexes or incompatible key streams, ordinary grouping can take over before any partial result is published. The six fork logs and executable comparison are in `/private/tmp/rdf4j-multi-distinct-q11.XLMhCM/standalone/evidence/matched-q11`.
 
 ## Progress
 
