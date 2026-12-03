@@ -57,15 +57,19 @@ final class LmdbSinglePatternPrefix {
 		// A direct prefix scan bypasses the triple source's statement methods, which subclasses may customize.
 		if (pattern.getClass() != StatementPattern.class || pattern.isVariableScopeChange()
 				|| pattern.getScope() != StatementPattern.Scope.DEFAULT_CONTEXTS
-				|| pattern.getContextVar() != null || !unrestrictedDataset(context.getDataset())
-				|| context.getActiveGraph() != null || !(tripleSource instanceof SailDatasetTripleTermSource sailSource)
-				|| sailSource.getClass() != SailDatasetTripleTermSource.class
-				|| sailSource.hasPendingStatementChanges()) {
+				|| pattern.getContextVar() != null) {
 			return null;
 		}
 		Var subject = pattern.getSubjectVar();
 		Var predicate = pattern.getPredicateVar();
 		Var object = pattern.getObjectVar();
+		if (subject.getClass() != Var.class || predicate.getClass() != Var.class || object.getClass() != Var.class
+				|| !(tripleSource instanceof SailDatasetTripleTermSource sailSource)
+				|| sailSource.getClass() != SailDatasetTripleTermSource.class
+				|| !unrestrictedDataset(context.getDataset()) || context.getActiveGraph() != null
+				|| sailSource.hasPendingStatementChanges()) {
+			return null;
+		}
 		if (subject.hasValue() && !(subject.getValue() instanceof Resource)
 				|| predicate.hasValue() && !(predicate.getValue() instanceof IRI)) {
 			return null;
@@ -73,7 +77,7 @@ final class LmdbSinglePatternPrefix {
 		Var[] fields = { subject, predicate, object };
 		Set<String> names = new HashSet<>(fields.length);
 		for (Var field : fields) {
-			if (field.getClass() != Var.class || field.getName() == null || field.hasApiInputOrigin()
+			if (field.getName() == null || field.hasApiInputOrigin()
 					|| field.isVariableScopeChange() || field.getGraphContextDepth() != 0
 					|| !field.isConstant() && !context.hasTransparentBinding(field.getName())) {
 				return null;

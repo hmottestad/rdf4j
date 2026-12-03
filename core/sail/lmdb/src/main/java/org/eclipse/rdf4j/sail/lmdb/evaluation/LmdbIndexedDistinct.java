@@ -52,12 +52,14 @@ public final class LmdbIndexedDistinct {
 	public static QueryEvaluationStep prepare(Distinct distinct, QueryEvaluationContext context,
 			TripleSource tripleSource,
 			Supplier<QueryEvaluationStep> fallback) {
-		if (!context.allowsDirectVariableReads() || distinct.getClass() != Distinct.class
+		if (distinct.getClass() != Distinct.class
 				|| !(distinct.getArg() instanceof Projection projection)
 				|| projection.getClass() != Projection.class
 				|| projection.getProjectionElemList().getClass() != ProjectionElemList.class
 				|| !(projection.getArg() instanceof StatementPattern statement)
-				|| projection.getInheritedGraphParameter() != null || projection.getProjectionContext() != null) {
+				|| statement.getClass() != StatementPattern.class
+				|| projection.getInheritedGraphParameter() != null || projection.getProjectionContext() != null
+				|| !context.allowsDirectVariableReads()) {
 			return null;
 		}
 		LmdbSinglePatternPrefix pattern = LmdbSinglePatternPrefix.prepare(statement, context, tripleSource);
@@ -73,10 +75,13 @@ public final class LmdbIndexedDistinct {
 		int fieldMask = 0;
 		for (int i = 0; i < elements.size(); i++) {
 			ProjectionElem element = elements.get(i);
-			String target = element.getProjectionAlias().orElse(element.getName());
-			int field = pattern.field(element.getName());
-			if (element.getClass() != ProjectionElem.class || element.getLegacyGraphContextDepth() != 0
-					|| field < 0 || !context.hasTransparentBinding(target) || !targetNames.add(target)) {
+			if (element.getClass() != ProjectionElem.class || element.getLegacyGraphContextDepth() != 0) {
+				return null;
+			}
+			String source = element.getName();
+			String target = element.getProjectionAlias().orElse(source);
+			int field = pattern.field(source);
+			if (field < 0 || !context.hasTransparentBinding(target) || !targetNames.add(target)) {
 				return null;
 			}
 			int bit = 1 << field;

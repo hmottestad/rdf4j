@@ -81,9 +81,10 @@ public final class LmdbIndexedDistinctCount {
 	}
 
 	static CountPlan plan(Group group, QueryEvaluationContext context, TripleSource tripleSource) {
-		if (!context.allowsDirectVariableReads() || group.getClass() != Group.class || group.isVariableScopeChange()
+		if (group.getClass() != Group.class || group.isVariableScopeChange()
 				|| group.getGroupBindingNames().size() != 1
-				|| group.getGroupElements().isEmpty() || !(group.getArg() instanceof StatementPattern statement)) {
+				|| group.getGroupElements().isEmpty() || !(group.getArg() instanceof StatementPattern statement)
+				|| statement.getClass() != StatementPattern.class || !context.allowsDirectVariableReads()) {
 			return null;
 		}
 		String groupName = group.getGroupBindingNames().iterator().next();
@@ -94,8 +95,11 @@ public final class LmdbIndexedDistinctCount {
 		String distinctName = null;
 		List<CountSpec> counts = new ArrayList<>(group.getGroupElements().size());
 		for (GroupElem element : group.getGroupElements()) {
+			if (element.getClass() != GroupElem.class) {
+				return null;
+			}
 			String outputName = element.getName();
-			if (element.getClass() != GroupElem.class || !(element.getOperator() instanceof Count count)
+			if (!(element.getOperator() instanceof Count count)
 					|| count.getClass() != Count.class || outputName == null || groupName.equals(outputName)
 					|| !context.hasTransparentBinding(outputName)) {
 				return null;

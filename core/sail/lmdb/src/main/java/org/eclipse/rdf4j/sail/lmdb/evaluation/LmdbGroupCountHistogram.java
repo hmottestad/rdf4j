@@ -33,6 +33,7 @@ import org.eclipse.rdf4j.query.algebra.GroupElem;
 import org.eclipse.rdf4j.query.algebra.Projection;
 import org.eclipse.rdf4j.query.algebra.ProjectionElem;
 import org.eclipse.rdf4j.query.algebra.ProjectionElemList;
+import org.eclipse.rdf4j.query.algebra.StatementPattern;
 import org.eclipse.rdf4j.query.algebra.TupleExpr;
 import org.eclipse.rdf4j.query.algebra.UnaryTupleOperator;
 import org.eclipse.rdf4j.query.algebra.ValueExpr;
@@ -73,7 +74,12 @@ public final class LmdbGroupCountHistogram {
 			steps.add(step);
 			arg = step.getArg();
 		}
-		if (!(arg instanceof Group inner) || tracked(inner) || tracked(inner.getArg())) {
+		if (arg.getClass() != Group.class) {
+			return null;
+		}
+		Group inner = (Group) arg;
+		TupleExpr input = inner.getArg();
+		if (input.getClass() != StatementPattern.class || tracked(inner) || tracked(input)) {
 			return null;
 		}
 		var plan = LmdbIndexedDistinctCount.plan(inner, context, source);
@@ -119,13 +125,15 @@ public final class LmdbGroupCountHistogram {
 				var projected = new HashMap<String, Column>();
 				var names = new HashSet<String>();
 				for (ProjectionElem elem : projection.getProjectionElemList().getElements()) {
-					String target = elem.getProjectionAlias().orElse(elem.getName());
-					if (elem.getClass() != ProjectionElem.class || target == null
-							|| elem.getLegacyGraphContextDepth() != 0 || !context.hasTransparentBinding(target)
-							|| !names.add(target)) {
+					if (elem.getClass() != ProjectionElem.class || elem.getLegacyGraphContextDepth() != 0) {
 						return null;
 					}
-					Column column = columns.get(elem.getName());
+					String source = elem.getName();
+					String target = elem.getProjectionAlias().orElse(source);
+					if (target == null || !context.hasTransparentBinding(target) || !names.add(target)) {
+						return null;
+					}
+					Column column = columns.get(source);
 					if (column != null) {
 						projected.put(target, column);
 					}
