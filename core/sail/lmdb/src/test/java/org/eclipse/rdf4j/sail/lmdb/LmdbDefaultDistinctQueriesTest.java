@@ -12,23 +12,31 @@
 package org.eclipse.rdf4j.sail.lmdb;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.assertj.core.api.Assertions.tuple;
 
 import java.nio.file.Path;
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.Executors;
+import java.util.concurrent.TimeUnit;
 import java.util.stream.Collectors;
 import java.util.stream.IntStream;
 
+import org.eclipse.rdf4j.common.iteration.CooperativeCancellation;
 import org.eclipse.rdf4j.common.transaction.IsolationLevels;
+import org.eclipse.rdf4j.http.client.QueryExecutionContext;
 import org.eclipse.rdf4j.model.IRI;
 import org.eclipse.rdf4j.model.Literal;
 import org.eclipse.rdf4j.model.Resource;
 import org.eclipse.rdf4j.model.Value;
 import org.eclipse.rdf4j.model.ValueFactory;
+import org.eclipse.rdf4j.model.base.CoreDatatype;
 import org.eclipse.rdf4j.model.impl.SimpleValueFactory;
 import org.eclipse.rdf4j.model.vocabulary.RDF;
 import org.eclipse.rdf4j.model.vocabulary.XSD;
+import org.eclipse.rdf4j.query.QueryInterruptedException;
 import org.eclipse.rdf4j.query.QueryResults;
 import org.eclipse.rdf4j.query.TupleQuery;
 import org.eclipse.rdf4j.query.explanation.Explanation;
@@ -122,6 +130,187 @@ class LmdbDefaultDistinctQueriesTest {
 			query.setIncludeInferred(false);
 			assertThat(counts(query)).containsExactlyInAnyOrderEntriesOf(Map.of(PERSON, (long) SUBJECTS, MACHINE, 2L));
 		}
+	}
+
+	@Test
+	void countsAllPatternRowsFromIndexRuns() {
+		openRepository(new LmdbStoreConfig("spoc,ospc,psoc,posc")
+				.setNativeEvaluationEnabled(false)
+				.setDirectAdjacencyEnabled(false));
+		try (RepositoryConnection connection = repository.getConnection()) {
+			var input = connection.prepareTupleQuery("SELECT ?type WHERE { ?s a ?type }");
+			var grouped = connection.prepareTupleQuery("""
+					SELECT ?type (COUNT(*) AS ?rows) (COUNT(?s) AS ?subjects) WHERE { ?s a ?type }
+					GROUP BY ?type
+					""");
+			for (boolean inferred : List.of(false, true)) {
+				input.setIncludeInferred(inferred);
+				grouped.setIncludeInferred(inferred);
+				var expected = QueryResults.asList(input.evaluate())
+						.stream()
+						.collect(Collectors.groupingBy(row -> row.getValue("type"), Collectors.counting()));
+				long before = LmdbPrefixRunPlan.OPENED.get();
+				var actual = QueryResults.asList(grouped.evaluate());
+				assertThat(actual).hasSize(expected.size());
+				var counts = actual.stream().collect(Collectors.toMap(row -> row.getValue("type"), row -> {
+					assertThat(row.getValue("subjects")).isEqualTo(row.getValue("rows"));
+					var count = (Literal) row.getValue("rows");
+					assertThat(count.getDatatype()).isEqualTo(XSD.INTEGER);
+					return count.longValue();
+				}));
+				assertThat(counts).isEqualTo(expected);
+				assertThat(LmdbPrefixRunPlan.OPENED.get()).as("counted matching rows from ordered index runs")
+						.isGreaterThan(before);
+			}
+		}
+	}
+
+	@Test
+	void countedRunsCombineRowsAndDistinctAliases() {
+		openRepository(new LmdbStoreConfig("spoc,ospc,psoc,posc").setNativeEvaluationEnabled(false)
+				.setDirectAdjacencyEnabled(false));
+		try (var connection = repository.getConnection()) {
+			var query = connection.prepareTupleQuery("""
+					SELECT ?type (COUNT(*) AS ?rows) (COUNT(?s) AS ?bound)
+					             (COUNT(DISTINCT ?s) AS ?subjects) (COUNT(DISTINCT ?s) AS ?again)
+					             (COUNT(DISTINCT ?type) AS ?keys)
+					WHERE { ?s a ?type } GROUP BY ?type
+					""");
+			long before = LmdbPrefixRunPlan.RUN_ROWS_COUNTED.get();
+			assertThat(QueryResults.asList(query.evaluate())).extracting(row -> row.getValue("type"),
+					row -> row.getValue("rows"), row -> row.getValue("bound"), row -> row.getValue("subjects"),
+					row -> row.getValue("again"), row -> row.getValue("keys"))
+					.containsExactlyInAnyOrder(
+							tuple(PERSON, integer(SUBJECTS * CONTEXTS + 2), integer(SUBJECTS * CONTEXTS + 2),
+									integer(SUBJECTS + 1), integer(SUBJECTS + 1), integer(1)),
+							tuple(MACHINE, integer(2), integer(2), integer(2), integer(2), integer(1)),
+							tuple(INFERRED_TYPE, integer(1), integer(1), integer(1), integer(1), integer(1)));
+			assertThat(LmdbPrefixRunPlan.RUN_ROWS_COUNTED.get() - before).isEqualTo(SUBJECTS * CONTEXTS + 5L);
+		}
+	}
+
+	@Test
+	void innerCountFeedsAnOuterHistogramAcrossMultipleBlocks() {
+		openRepository(new LmdbStoreConfig("spoc,ospc,psoc,posc").setNativeEvaluationEnabled(false)
+				.setDirectAdjacencyEnabled(false));
+		try (var connection = repository.getConnection()) {
+			connection.begin();
+			for (int group = 0; group < 600; group++) {
+				for (int member = 0; member < 1 + group % 3; member++) {
+					connection.add(iri("degree-" + group), PROPERTY, integer(member));
+				}
+			}
+			connection.commit();
+			var query = connection.prepareTupleQuery("PREFIX ex: <" + NS + ">\n" + """
+					SELECT ?degree (COUNT(*) AS ?groups) WHERE {
+					  { SELECT ?s (COUNT(*) AS ?degree) WHERE { ?s ex:ordinary ?o } GROUP BY ?s }
+					} GROUP BY ?degree ORDER BY ?degree
+					""");
+			long before = LmdbPrefixRunPlan.RUN_ROWS_COUNTED.get();
+			assertThat(QueryResults.asList(query.evaluate()))
+					.extracting(row -> row.getValue("degree"), row -> row.getValue("groups"))
+					.containsExactly(tuple(integer(1), integer(PROPERTY_ROWS + 200)), tuple(integer(2), integer(200)),
+							tuple(integer(3), integer(200)));
+			assertThat(LmdbPrefixRunPlan.RUN_ROWS_COUNTED.get() - before).isEqualTo(PROPERTY_ROWS + 1200L);
+		}
+	}
+
+	@Test
+	void countedGroupsKeepDatasetTransactionAndUnboundSemantics() {
+		openRepository(false);
+		try (var connection = repository.getConnection()) {
+			var query = connection.prepareTupleQuery("SELECT ?type (COUNT(*) AS ?count) FROM <"
+					+ iri("graph-0").stringValue() + "> WHERE { ?s a ?type } GROUP BY ?type");
+			long before = LmdbPrefixRunPlan.OPENED.get();
+			assertThat(counts(query)).containsExactlyEntriesOf(Map.of(PERSON, (long) SUBJECTS));
+			assertThat(LmdbPrefixRunPlan.OPENED.get()).isEqualTo(before);
+
+			var unbound = connection.prepareTupleQuery(
+					"SELECT ?type (COUNT(?missing) AS ?count) WHERE { ?s a ?type } GROUP BY ?type");
+			assertThat(counts(unbound))
+					.containsExactlyInAnyOrderEntriesOf(Map.of(PERSON, 0L, MACHINE, 0L, INFERRED_TYPE, 0L));
+			assertThat(LmdbPrefixRunPlan.OPENED.get()).isEqualTo(before);
+
+			connection.begin();
+			connection.remove(iri("subject-0"), RDF.TYPE, PERSON, iri("graph-0"));
+			connection.add(iri("uncommitted"), RDF.TYPE, MACHINE);
+			var changed = connection
+					.prepareTupleQuery("SELECT ?type (COUNT(*) AS ?count) WHERE { ?s a ?type } GROUP BY ?type");
+			assertThat(counts(changed)).containsExactlyInAnyOrderEntriesOf(
+					Map.of(PERSON, SUBJECTS * CONTEXTS + 1L, MACHINE, 3L, INFERRED_TYPE, 1L));
+			assertThat(LmdbPrefixRunPlan.OPENED.get()).isEqualTo(before);
+			connection.rollback();
+		}
+	}
+
+	@Test
+	void countedResultsCanBeConsumedAndClosedOnAnotherThread() throws Exception {
+		openRepository(false);
+		try (var connection = repository.getConnection(); var worker = Executors.newSingleThreadExecutor()) {
+			var query = connection
+					.prepareTupleQuery("SELECT ?type (COUNT(*) AS ?count) WHERE { ?s a ?type } GROUP BY ?type");
+			long before = LmdbPrefixRunPlan.RUN_ROWS_COUNTED.get();
+			try (var rows = query.evaluate()) {
+				var first = worker.submit(rows::next).get(10, TimeUnit.SECONDS);
+				assertThat(LmdbPrefixRunPlan.RUN_ROWS_COUNTED.get() - before).isEqualTo(SUBJECTS * CONTEXTS + 5L);
+				assertThat(rows.next().getValue("type")).isNotEqualTo(first.getValue("type"));
+				assertThat(rows.hasNext()).isTrue();
+			}
+			assertThat(counts(query)).hasSize(3);
+		}
+	}
+
+	@Test
+	void cancellationStopsACountInsideAnExactDensePrefix() throws Exception {
+		openRepository(new LmdbStoreConfig("spoc,ospc,psoc,posc").setNativeEvaluationEnabled(false)
+				.setDirectAdjacencyEnabled(false)
+				.setPageCardinalityEstimator(true));
+		try (var connection = repository.getConnection(); var worker = Executors.newSingleThreadExecutor()) {
+			var query = connection
+					.prepareTupleQuery("SELECT ?type (COUNT(*) AS ?count) WHERE { ?s a ?type } GROUP BY ?type");
+			var insideRun = new CountDownLatch(1);
+			var cancelled = new CountDownLatch(1);
+			var walker = StackWalker.getInstance();
+			try (var rows = query.evaluate()) {
+				var pull = worker.submit(() -> {
+					try (var scope = QueryExecutionContext.activateReplaySafepoint(() -> {
+						if (insideRun.getCount() != 0 && walker.walk(frames -> frames.anyMatch(frame -> frame
+								.getClassName()
+								.equals(LmdbExactPrefixRunCursor.class.getName())
+								&& frame.getMethodName().equals("advance")))) {
+							insideRun.countDown();
+							awaitCancellation(cancelled);
+						}
+					})) {
+						return rows.hasNext();
+					}
+				});
+				try {
+					assertThat(insideRun.await(10, TimeUnit.SECONDS)).isTrue();
+					assertThat(CooperativeCancellation.forward(rows)).isTrue();
+				} finally {
+					cancelled.countDown();
+				}
+				assertThatThrownBy(() -> pull.get(10, TimeUnit.SECONDS))
+						.hasCauseInstanceOf(QueryInterruptedException.class);
+			}
+			assertThat(counts(query)).hasSize(3);
+		}
+	}
+
+	private static void awaitCancellation(CountDownLatch cancelled) {
+		try {
+			if (!cancelled.await(10, TimeUnit.SECONDS)) {
+				throw new AssertionError("Test did not deliver cancellation to the counted run");
+			}
+		} catch (InterruptedException e) {
+			// Forwarded cancellation can interrupt the pulling thread before the test releases this latch.
+			Thread.currentThread().interrupt();
+		}
+	}
+
+	private static Literal integer(long value) {
+		return VF.createLiteral(value, CoreDatatype.XSD.INTEGER);
 	}
 
 	@ParameterizedTest(name = "dataset and transaction visibility with native evaluation {0}")

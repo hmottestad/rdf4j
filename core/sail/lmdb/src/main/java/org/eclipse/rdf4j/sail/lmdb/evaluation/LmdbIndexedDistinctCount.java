@@ -12,11 +12,15 @@
 package org.eclipse.rdf4j.sail.lmdb.evaluation;
 
 import java.io.IOException;
+import java.util.ArrayDeque;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.function.BiConsumer;
 import java.util.function.Supplier;
 
 import org.eclipse.rdf4j.common.annotation.InternalUseOnly;
+import org.eclipse.rdf4j.common.iteration.CloseableIteration;
+import org.eclipse.rdf4j.common.iteration.CooperativeCancellation;
 import org.eclipse.rdf4j.common.iteration.LookAheadIteration;
 import org.eclipse.rdf4j.http.client.QueryExecutionContext;
 import org.eclipse.rdf4j.model.Value;
@@ -25,20 +29,25 @@ import org.eclipse.rdf4j.model.impl.SimpleValueFactory;
 import org.eclipse.rdf4j.query.BindingSet;
 import org.eclipse.rdf4j.query.MutableBindingSet;
 import org.eclipse.rdf4j.query.QueryEvaluationException;
+import org.eclipse.rdf4j.query.QueryInterruptedException;
 import org.eclipse.rdf4j.query.algebra.Count;
 import org.eclipse.rdf4j.query.algebra.Group;
 import org.eclipse.rdf4j.query.algebra.GroupElem;
 import org.eclipse.rdf4j.query.algebra.StatementPattern;
+import org.eclipse.rdf4j.query.algebra.ValueExpr;
 import org.eclipse.rdf4j.query.algebra.Var;
 import org.eclipse.rdf4j.query.algebra.evaluation.QueryEvaluationStep;
 import org.eclipse.rdf4j.query.algebra.evaluation.TripleSource;
+import org.eclipse.rdf4j.query.algebra.evaluation.impl.GraphFrameBindings;
 import org.eclipse.rdf4j.query.algebra.evaluation.impl.QueryEvaluationContext;
 import org.eclipse.rdf4j.query.algebra.evaluation.iterator.CancellationPoints;
 import org.eclipse.rdf4j.query.algebra.evaluation.util.ExternalValuePreparation;
 import org.eclipse.rdf4j.query.explanation.TelemetryMetricNames;
 import org.eclipse.rdf4j.sail.lmdb.LmdbPrefixRunCursor;
+import org.eclipse.rdf4j.sail.lmdb.evaluation.codegen.KernelQueryCancelledException;
+import org.eclipse.rdf4j.sail.lmdb.evaluation.codegen.KernelRuntime;
 
-/** Counts distinct pattern values from ordered prefix runs without retaining the group or its members. */
+/** Counts pattern rows or distinct values from ordered prefix runs without materializing their members. */
 @InternalUseOnly
 public final class LmdbIndexedDistinctCount {
 	private static final String OPERATOR_NAME = "GROUP_BY";
@@ -58,115 +67,156 @@ public final class LmdbIndexedDistinctCount {
 		if (groupName == null) {
 			return null;
 		}
+		boolean countRows = false;
 		String distinctName = null;
+		List<CountSpec> counts = new ArrayList<>(group.getGroupElements().size());
 		for (GroupElem element : group.getGroupElements()) {
+			String outputName = element.getName();
 			if (!(element.getOperator() instanceof Count count) || count.getClass() != Count.class
-					|| !count.isDistinct() || !(count.getArg() instanceof Var variable) || variable.hasValue()
-					|| variable.getName() == null || element.getName() == null || groupName.equals(element.getName())) {
+					|| outputName == null || groupName.equals(outputName)) {
 				return null;
 			}
-			if (distinctName != null && !distinctName.equals(variable.getName())) {
-				return null;
+			ValueExpr argument = count.getArg();
+			String variableName = null;
+			if (argument != null) {
+				if (!(argument instanceof Var variable) || variable.getClass() != Var.class || variable.hasValue()
+						|| variable.getName() == null) {
+					return null;
+				}
+				variableName = variable.getName();
 			}
-			distinctName = variable.getName();
+			CountKind kind;
+			if (count.isDistinct()) {
+				if (variableName == null) {
+					return null;
+				}
+				if (groupName.equals(variableName)) {
+					kind = CountKind.GROUP_KEY;
+				} else {
+					if (distinctName != null && !distinctName.equals(variableName)) {
+						return null;
+					}
+					distinctName = variableName;
+					kind = CountKind.DISTINCT;
+				}
+			} else {
+				countRows = true;
+				kind = CountKind.ROWS;
+			}
+			counts.add(new CountSpec(outputName, variableName, kind));
 		}
 		LmdbSinglePatternPrefix pattern = LmdbSinglePatternPrefix.prepare(statement, context, tripleSource);
 		if (pattern == null) {
 			return null;
 		}
 		int groupField = pattern.field(groupName);
-		int distinctField = pattern.field(distinctName);
-		if (groupField < 0 || distinctField < 0) {
+		if (groupField < 0) {
 			return null;
 		}
-		// COUNT(DISTINCT ?key) over GROUP BY ?key needs just one run for each group.
-		LmdbSinglePatternPrefix.Scan scan = distinctField == groupField ? pattern.plan(groupField)
-				: pattern.plan(groupField, distinctField);
-		if (scan == null) {
+		for (CountSpec count : counts) {
+			if (count.variable() != null && pattern.field(count.variable()) < 0) {
+				// A bound SPO variable contributes for each hit. A name outside the pattern need not be bound.
+				return null;
+			}
+		}
+		LmdbSinglePatternPrefix.Scan scan = distinctName == null ? pattern.plan(groupField)
+				: pattern.plan(groupField, pattern.field(distinctName));
+		if (scan == null || countRows && scan.plan().usesAdjacency()) {
 			return null;
 		}
 
 		QueryEvaluationStep ordinary = fallback.get();
-		BiConsumer<Value, MutableBindingSet> groupSetter = context.setBinding(groupName);
-		List<BiConsumer<Value, MutableBindingSet>> countSetters = group.getGroupElements()
-				.stream()
-				.map(element -> context.setBinding(element.getName()))
+		List<CountSetter> setters = counts.stream()
+				.map(count -> new CountSetter(count.kind(), context.setBinding(count.outputName())))
 				.toList();
-		QueryEvaluationStep indexed = bindings -> {
-			try {
-				QueryExecutionContext.throwIfHeavyOperatorExecutionDisabled(OPERATOR_NAME);
-				LmdbPrefixRunCursor cursor = scan.open();
-				return cursor == null ? ordinary.evaluate(bindings)
-						: new GroupCountIteration(cursor, scan, group, groupField, context, groupSetter, countSetters);
-			} catch (IOException e) {
-				throw new QueryEvaluationException(e);
-			}
-		};
+		GroupOutput output = new GroupOutput(groupField, context, context.setBinding(groupName), setters,
+				countRows, distinctName != null);
+		QueryEvaluationStep indexed = countRows ? bindings -> new BufferedCountIteration(scan, group, output, ordinary,
+				bindings) : bindings -> {
+					try {
+						QueryExecutionContext.throwIfHeavyOperatorExecutionDisabled(OPERATOR_NAME);
+						LmdbPrefixRunCursor cursor = scan.open();
+						return cursor == null ? ordinary.evaluate(bindings)
+								: new GroupCountIteration(cursor, scan, group, output, null);
+					} catch (IOException e) {
+						throw new QueryEvaluationException(e);
+					}
+				};
 		// Like ordinary GROUP evaluation, open the input only when the first result is requested.
-		return bindings -> pattern.accepts(bindings)
+		return bindings -> pattern.accepts(bindings) && GraphFrameBindings.from(bindings) == GraphFrameBindings.EMPTY
 				? new QueryEvaluationStep.DelayedEvaluationIteration(indexed, bindings)
 				: ordinary.evaluate(bindings);
+	}
+
+	private enum CountKind {
+		ROWS,
+		DISTINCT,
+		GROUP_KEY
+	}
+
+	private record CountSpec(String outputName, String variable, CountKind kind) {
+	}
+
+	private record CountSetter(CountKind kind, BiConsumer<Value, MutableBindingSet> setter) {
+	}
+
+	private record GroupOutput(int field, QueryEvaluationContext context, BiConsumer<Value, MutableBindingSet> setter,
+			List<CountSetter> counts, boolean countRows, boolean countDistinct) {
+		private static final Value ONE = integer(1L);
+
+		BindingSet row(LmdbSinglePatternPrefix.Scan scan, long groupId, long rows, long distinct) {
+			MutableBindingSet result = context.createBindingSet();
+			setter.accept(scan.value(groupId), result);
+			Value total = countRows ? integer(rows) : null;
+			Value unique = countDistinct ? integer(distinct) : null;
+			for (CountSetter count : counts) {
+				Value value = switch (count.kind()) {
+				case ROWS -> total;
+				case DISTINCT -> unique;
+				case GROUP_KEY -> ONE;
+				};
+				count.setter().accept(value, result);
+			}
+			return result;
+		}
+
+		private static Value integer(long value) {
+			return SimpleValueFactory.getInstance().createLiteral(value, CoreDatatype.XSD.INTEGER);
+		}
 	}
 
 	private static final class GroupCountIteration extends LookAheadIteration<BindingSet> {
 		private final LmdbPrefixRunCursor cursor;
 		private final LmdbSinglePatternPrefix.Scan scan;
 		private final Group telemetryGroup;
-		private final int groupField;
-		private final QueryEvaluationContext context;
-		private final BiConsumer<Value, MutableBindingSet> groupSetter;
-		private final List<BiConsumer<Value, MutableBindingSet>> countSetters;
+		private final GroupOutput output;
+		private final NativeCancellationToken cancellation;
 		private final QueryExecutionContext.ReplayCheckpoint replay = QueryExecutionContext.replayCheckpoint();
 		private int runs;
 		private long groupsCreated;
-		private long distinctValues;
+		private long prefixesCounted;
 		private long largestGroup;
 		private double groupInputRows;
 		private boolean groupSizesKnown = true;
 		private boolean started;
 		private boolean exhausted;
+		private long groupId;
+		private long rows;
+		private long distinct;
 
 		private GroupCountIteration(LmdbPrefixRunCursor cursor, LmdbSinglePatternPrefix.Scan scan, Group group,
-				int groupField, QueryEvaluationContext context, BiConsumer<Value, MutableBindingSet> groupSetter,
-				List<BiConsumer<Value, MutableBindingSet>> countSetters) {
+				GroupOutput output, NativeCancellationToken cancellation) {
 			this.cursor = cursor;
 			this.scan = scan;
 			this.telemetryGroup = group.isRuntimeTelemetryEnabled() ? group : null;
-			this.groupField = groupField;
-			this.context = context;
-			this.groupSetter = groupSetter;
-			this.countSetters = countSetters;
+			this.output = output;
+			this.cancellation = cancellation;
 		}
 
 		@Override
 		protected BindingSet getNextElement() {
 			try {
-				if (exhausted) {
-					return null;
-				}
-				if (!started) {
-					started = true;
-					QueryExecutionContext.markHeavy(OPERATOR_NAME);
-					QueryExecutionContext.checkpoint(OPERATOR_NAME + "_START");
-					if (!advance()) {
-						return null;
-					}
-				}
-				long groupId = cursor.prefixValue(groupField);
-				long count = 1;
-				while (advance() && cursor.prefixValue(groupField) == groupId) {
-					count++;
-				}
-				MutableBindingSet result = context.createBindingSet();
-				groupSetter.accept(scan.value(groupId), result);
-				Value countValue = SimpleValueFactory.getInstance().createLiteral(count, CoreDatatype.XSD.INTEGER);
-				for (var setter : countSetters) {
-					setter.accept(countValue, result);
-				}
-				if (telemetryGroup != null) {
-					measureGroup(groupId, count);
-				}
-				return result;
+				return readGroup() ? output.row(scan, groupId, rows, distinct) : null;
 			} catch (IOException e) {
 				QueryEvaluationException failure = new QueryEvaluationException(e);
 				ExternalValuePreparation.closeWithSuppressed(this, failure);
@@ -177,8 +227,38 @@ public final class LmdbIndexedDistinctCount {
 			}
 		}
 
+		private boolean readGroup() throws IOException {
+			if (exhausted) {
+				return false;
+			}
+			if (!started) {
+				started = true;
+				QueryExecutionContext.markHeavy(OPERATOR_NAME);
+				QueryExecutionContext.checkpoint(OPERATOR_NAME + "_START");
+				if (!advance()) {
+					return false;
+				}
+			}
+			groupId = cursor.prefixValue(output.field());
+			rows = 0L;
+			distinct = 0L;
+			do {
+				distinct++;
+				if (output.countRows()) {
+					rows += cursor.runRowCount();
+				}
+			} while (advance() && cursor.prefixValue(output.field()) == groupId);
+			if (telemetryGroup != null) {
+				measureGroup();
+			}
+			return true;
+		}
+
 		private boolean advance() throws IOException {
 			CancellationPoints.check(isCancellationRequested() || Thread.currentThread().isInterrupted());
+			if (cancellation != null) {
+				cancellation.check();
+			}
 			replay.checkpoint();
 			QueryExecutionContext.throwIfHeavyOperatorExecutionDisabled(OPERATOR_NAME);
 			if ((++runs & (BUILD_CHECKPOINT_INTERVAL - 1)) == 0) {
@@ -202,12 +282,12 @@ public final class LmdbIndexedDistinctCount {
 			}
 		}
 
-		private void measureGroup(long groupId, long count) throws IOException {
+		private void measureGroup() throws IOException {
 			groupsCreated++;
-			distinctValues += count;
+			prefixesCounted += distinct;
 			if (groupSizesKnown) {
 				CancellationPoints.check(isCancellationRequested() || Thread.currentThread().isInterrupted());
-				long rows = scan.measureGroupSize(groupField, groupId);
+				long rows = output.countRows() ? this.rows : scan.measureGroupSize(output.field(), groupId);
 				groupSizesKnown = rows > 0;
 				if (groupSizesKnown) {
 					groupInputRows += rows;
@@ -226,9 +306,9 @@ public final class LmdbIndexedDistinctCount {
 				long previousGroups = Math.max(0L, telemetryGroup.getLongMetricActual(groupsMetric));
 				long totalGroups = previousGroups + groupsCreated;
 				telemetryGroup.setLongMetricActual(groupsMetric, totalGroups);
-				// All COUNT aliases share a single accumulator, which processes one key per distinct value.
+				// Aliases share the accumulators. Each prefix contributes once to their physical work.
 				telemetryGroup.setLongMetricActual(evaluationsMetric,
-						Math.max(0L, telemetryGroup.getLongMetricActual(evaluationsMetric)) + distinctValues);
+						Math.max(0L, telemetryGroup.getLongMetricActual(evaluationsMetric)) + prefixesCounted);
 				String maxSizeMetric = TelemetryMetricNames.MAX_GROUP_SIZE_ACTUAL;
 				String averageSizeMetric = TelemetryMetricNames.AVG_GROUP_SIZE_ACTUAL;
 				double previousAverage = telemetryGroup.getDoubleMetricActual(averageSizeMetric);
@@ -241,6 +321,178 @@ public final class LmdbIndexedDistinctCount {
 					}
 				}
 			}
+		}
+	}
+
+	/**
+	 * Counted cursors can own thread-local mapped-page scopes. Finish and close the scan on its pulling thread before
+	 * exposing any grouped result. As in the ordinary in-memory GroupIterator, first demand consumes all input; this
+	 * path retains primitive per-group results and never retains the input rows or per-group binding sets.
+	 */
+	private static final class BufferedCountIteration extends LookAheadIteration<BindingSet> {
+		private final LmdbSinglePatternPrefix.Scan scan;
+		private final Group group;
+		private final GroupOutput output;
+		private final QueryEvaluationStep ordinary;
+		private final BindingSet bindings;
+		private final NativeCancellationToken cancellation = new NativeCancellationToken(
+				NativeCancellationToken.current());
+		private volatile CloseableIteration<BindingSet> fallback;
+		private volatile GroupRows rows;
+		private boolean started;
+
+		BufferedCountIteration(LmdbSinglePatternPrefix.Scan scan, Group group, GroupOutput output,
+				QueryEvaluationStep ordinary, BindingSet bindings) {
+			this.scan = scan;
+			this.group = group;
+			this.output = output;
+			this.ordinary = ordinary;
+			this.bindings = bindings;
+		}
+
+		@Override
+		protected BindingSet getNextElement() {
+			try {
+				if (!started) {
+					started = true;
+					readCounts();
+				}
+				CancellationPoints.check(isCancellationRequested() || Thread.currentThread().isInterrupted());
+				var ordinaryRows = fallback;
+				if (ordinaryRows != null) {
+					return ordinaryRows.hasNext() ? ordinaryRows.next() : null;
+				}
+				var grouped = rows;
+				return !isClosed() && grouped != null ? grouped.next(scan, output) : null;
+			} catch (IOException e) {
+				QueryEvaluationException failure = new QueryEvaluationException(e);
+				ExternalValuePreparation.closeWithSuppressed(this, failure);
+				throw failure;
+			} catch (KernelQueryCancelledException cancelled) {
+				if (!cancelled.observedBy(cancellation)) {
+					ExternalValuePreparation.closeWithSuppressed(this, cancelled);
+					throw cancelled;
+				}
+				QueryInterruptedException failure = new QueryInterruptedException("Grouped COUNT was interrupted",
+						cancelled);
+				ExternalValuePreparation.closeWithSuppressed(this, failure);
+				throw failure;
+			} catch (RuntimeException | Error failure) {
+				ExternalValuePreparation.closeWithSuppressed(this, failure);
+				throw failure;
+			}
+		}
+
+		private void readCounts() throws IOException {
+			cancellation.check();
+			QueryExecutionContext.throwIfHeavyOperatorExecutionDisabled(OPERATOR_NAME);
+			GroupRows collected = new GroupRows(output.countDistinct());
+			var cursor = scan.openCounted(NativeLmdbQuerySource.captureCursorCancellation(cancellation));
+			if (cursor == null) {
+				openFallback();
+				return;
+			}
+			GroupCountIteration reader;
+			try {
+				reader = new GroupCountIteration(cursor, scan, group, output, cancellation);
+			} catch (RuntimeException | Error failure) {
+				KernelRuntime.closeCursor(cursor, failure);
+				throw failure;
+			}
+			try (reader) {
+				while (reader.readGroup()) {
+					collected.append(reader.groupId, reader.rows, reader.distinct);
+				}
+			}
+			synchronized (this) {
+				if (!isClosed()) {
+					rows = collected;
+				}
+			}
+		}
+
+		private void openFallback() {
+			var opened = ordinary.evaluate(bindings);
+			synchronized (this) {
+				if (!isClosed()) {
+					fallback = opened;
+					return;
+				}
+			}
+			opened.close();
+		}
+
+		@Override
+		protected boolean forwardCancellation() {
+			cancellation.requestCancellation();
+			CooperativeCancellation.forward(fallback);
+			return true;
+		}
+
+		@Override
+		protected void handleClose() {
+			CloseableIteration<BindingSet> opened;
+			boolean reading;
+			synchronized (this) {
+				opened = fallback;
+				reading = rows == null && opened == null;
+				rows = null;
+				fallback = null;
+			}
+			if (reading) {
+				// The creating pull will close the counted cursor upon observing the request.
+				cancellation.requestCancellation();
+			}
+			if (opened != null) {
+				opened.close();
+			}
+		}
+	}
+
+	private static final class GroupRows {
+		private static final int GROUPS_PER_BLOCK = 256;
+		private final ArrayDeque<long[]> blocks = new ArrayDeque<>();
+		private final int width;
+		private final int blockLength;
+		private int readOffset;
+		private int writeOffset;
+		private long remaining;
+
+		GroupRows(boolean distinct) {
+			width = distinct ? 3 : 2;
+			blockLength = GROUPS_PER_BLOCK * width;
+			writeOffset = blockLength;
+		}
+
+		void append(long groupId, long rows, long distinct) {
+			if (writeOffset == blockLength) {
+				blocks.addLast(new long[blockLength]);
+				writeOffset = 0;
+			}
+			long[] block = blocks.getLast();
+			block[writeOffset] = groupId;
+			block[writeOffset + 1] = rows;
+			if (width == 3) {
+				block[writeOffset + 2] = distinct;
+			}
+			writeOffset += width;
+			remaining++;
+		}
+
+		BindingSet next(LmdbSinglePatternPrefix.Scan scan, GroupOutput output) {
+			if (remaining == 0) {
+				return null;
+			}
+			long[] block = blocks.getFirst();
+			long groupId = block[readOffset];
+			long rows = block[readOffset + 1];
+			long distinct = width == 3 ? block[readOffset + 2] : 0L;
+			readOffset += width;
+			if (--remaining == 0 || readOffset == blockLength) {
+				blocks.removeFirst();
+				readOffset = 0;
+			}
+			return output.row(scan, groupId, rows, distinct);
 		}
 	}
 }
