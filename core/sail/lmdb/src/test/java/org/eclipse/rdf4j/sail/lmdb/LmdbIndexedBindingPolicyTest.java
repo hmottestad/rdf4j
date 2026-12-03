@@ -55,7 +55,8 @@ class LmdbIndexedBindingPolicyTest {
 	void indexedOperationsRespectObservedBindingWrites(String sparql, long count) throws Exception {
 		var factory = SimpleValueFactory.getInstance();
 		var store = new LmdbStore(dataDir.toFile(), new LmdbStoreConfig("sopc,spoc,ospc,psoc,posc")
-				.setNativeEvaluationEnabled(false).setDirectAdjacencyEnabled(false));
+				.setNativeEvaluationEnabled(false)
+				.setDirectAdjacencyEnabled(false));
 		var repo = new SailRepository(store);
 		repo.init();
 		try (var connection = repo.getConnection()) {
@@ -104,7 +105,8 @@ class LmdbIndexedBindingPolicyTest {
 	void indexedGroupingRespectsBindingsMissingFromAFixedLayout() throws Exception {
 		var factory = SimpleValueFactory.getInstance();
 		var store = new LmdbStore(dataDir.toFile(), new LmdbStoreConfig("spoc,ospc,psoc,posc")
-				.setNativeEvaluationEnabled(false).setDirectAdjacencyEnabled(false));
+				.setNativeEvaluationEnabled(false)
+				.setDirectAdjacencyEnabled(false));
 		var repository = new SailRepository(store);
 		repository.init();
 		try (var connection = repository.getConnection()) {

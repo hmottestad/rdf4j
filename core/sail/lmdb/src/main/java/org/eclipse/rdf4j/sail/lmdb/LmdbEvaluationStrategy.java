@@ -54,6 +54,7 @@ import org.eclipse.rdf4j.query.algebra.evaluation.util.ExternalValuePreparation;
 import org.eclipse.rdf4j.query.impl.BlankNodeAllocationScope;
 import org.eclipse.rdf4j.sail.base.SailDatasetTripleTermSource;
 import org.eclipse.rdf4j.sail.lmdb.LmdbSailStore.LmdbSailDataset;
+import org.eclipse.rdf4j.sail.lmdb.evaluation.LmdbGroupCountHistogram;
 import org.eclipse.rdf4j.sail.lmdb.evaluation.LmdbIndexedDistinct;
 import org.eclipse.rdf4j.sail.lmdb.evaluation.LmdbIndexedDistinctCount;
 
@@ -283,6 +284,13 @@ final class LmdbEvaluationStrategy extends DefaultEvaluationStrategy {
 
 	@Override
 	protected QueryEvaluationStep prepare(Group node, QueryEvaluationContext context) {
+		if (!isTrackResultSize() && !isTrackTime()) {
+			QueryEvaluationStep histogram = LmdbGroupCountHistogram.prepare(node, context, tripleSource,
+					() -> super.prepare(node, context));
+			if (histogram != null) {
+				return histogram;
+			}
+		}
 		QueryEvaluationStep indexed = LmdbIndexedDistinctCount.prepare(node, context, tripleSource,
 				() -> super.prepare(node, context));
 		return indexed == null ? super.prepare(node, context) : indexed;

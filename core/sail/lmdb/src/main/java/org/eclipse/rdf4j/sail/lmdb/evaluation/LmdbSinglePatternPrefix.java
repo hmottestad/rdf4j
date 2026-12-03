@@ -131,8 +131,9 @@ final class LmdbSinglePatternPrefix {
 			return source.prefixRuns(plan, subject, predicate, object, UNKNOWN_ID, false);
 		}
 
-		LmdbPrefixRunCursor openCounted(NativeLmdbQuerySource.CursorCancellation cancellation) throws IOException {
-			return source.prefixRuns(plan, subject, predicate, object, UNKNOWN_ID, true, null, cancellation);
+		LmdbPrefixRunCursor open(boolean countRows, NativeLmdbQuerySource.CursorCancellation cancellation)
+				throws IOException {
+			return source.prefixRuns(plan, subject, predicate, object, UNKNOWN_ID, countRows, null, cancellation);
 		}
 
 		Value value(long id) {
