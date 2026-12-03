@@ -55,7 +55,7 @@ final class LmdbSinglePatternPrefix {
 	static LmdbSinglePatternPrefix prepare(StatementPattern pattern, QueryEvaluationContext context,
 			TripleSource tripleSource) {
 		// A direct prefix scan bypasses the triple source's statement methods, which subclasses may customize.
-		if (pattern.getClass() != StatementPattern.class
+		if (pattern.getClass() != StatementPattern.class || pattern.isVariableScopeChange()
 				|| pattern.getScope() != StatementPattern.Scope.DEFAULT_CONTEXTS
 				|| pattern.getContextVar() != null || !unrestrictedDataset(context.getDataset())
 				|| context.getActiveGraph() != null || !(tripleSource instanceof SailDatasetTripleTermSource sailSource)
@@ -73,6 +73,11 @@ final class LmdbSinglePatternPrefix {
 		Var[] fields = { subject, predicate, object };
 		Set<String> names = new HashSet<>(fields.length);
 		for (Var field : fields) {
+			if (field.getClass() != Var.class || field.getName() == null || field.hasApiInputOrigin()
+					|| field.isVariableScopeChange() || field.getGraphContextDepth() != 0
+					|| !field.isConstant() && !context.hasTransparentBinding(field.getName())) {
+				return null;
+			}
 			if (!names.add(field.getName())) {
 				// The cursor cannot enforce equality between two fields of a statement.
 				return null;

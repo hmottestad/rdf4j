@@ -31,6 +31,7 @@ import org.eclipse.rdf4j.query.QueryEvaluationException;
 import org.eclipse.rdf4j.query.algebra.Distinct;
 import org.eclipse.rdf4j.query.algebra.Projection;
 import org.eclipse.rdf4j.query.algebra.ProjectionElem;
+import org.eclipse.rdf4j.query.algebra.ProjectionElemList;
 import org.eclipse.rdf4j.query.algebra.StatementPattern;
 import org.eclipse.rdf4j.query.algebra.Var;
 import org.eclipse.rdf4j.query.algebra.evaluation.QueryEvaluationStep;
@@ -54,6 +55,7 @@ public final class LmdbIndexedDistinct {
 		if (!context.allowsDirectVariableReads() || distinct.getClass() != Distinct.class
 				|| !(distinct.getArg() instanceof Projection projection)
 				|| projection.getClass() != Projection.class
+				|| projection.getProjectionElemList().getClass() != ProjectionElemList.class
 				|| !(projection.getArg() instanceof StatementPattern statement)
 				|| projection.getInheritedGraphParameter() != null || projection.getProjectionContext() != null) {
 			return null;
@@ -73,7 +75,8 @@ public final class LmdbIndexedDistinct {
 			ProjectionElem element = elements.get(i);
 			String target = element.getProjectionAlias().orElse(element.getName());
 			int field = pattern.field(element.getName());
-			if (field < 0 || !targetNames.add(target)) {
+			if (element.getClass() != ProjectionElem.class || element.getLegacyGraphContextDepth() != 0
+					|| field < 0 || !context.hasTransparentBinding(target) || !targetNames.add(target)) {
 				return null;
 			}
 			int bit = 1 << field;

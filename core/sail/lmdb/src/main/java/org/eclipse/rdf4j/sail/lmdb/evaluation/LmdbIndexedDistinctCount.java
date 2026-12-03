@@ -58,13 +58,13 @@ public final class LmdbIndexedDistinctCount {
 
 	public static QueryEvaluationStep prepare(Group group, QueryEvaluationContext context, TripleSource tripleSource,
 			Supplier<QueryEvaluationStep> fallback) {
-		if (!context.allowsDirectVariableReads() || group.getClass() != Group.class
+		if (!context.allowsDirectVariableReads() || group.getClass() != Group.class || group.isVariableScopeChange()
 				|| group.getGroupBindingNames().size() != 1
 				|| group.getGroupElements().isEmpty() || !(group.getArg() instanceof StatementPattern statement)) {
 			return null;
 		}
 		String groupName = group.getGroupBindingNames().iterator().next();
-		if (groupName == null) {
+		if (groupName == null || !context.hasTransparentBinding(groupName)) {
 			return null;
 		}
 		boolean countRows = false;
@@ -72,15 +72,17 @@ public final class LmdbIndexedDistinctCount {
 		List<CountSpec> counts = new ArrayList<>(group.getGroupElements().size());
 		for (GroupElem element : group.getGroupElements()) {
 			String outputName = element.getName();
-			if (!(element.getOperator() instanceof Count count) || count.getClass() != Count.class
-					|| outputName == null || groupName.equals(outputName)) {
+			if (element.getClass() != GroupElem.class || !(element.getOperator() instanceof Count count)
+					|| count.getClass() != Count.class || outputName == null || groupName.equals(outputName)
+					|| !context.hasTransparentBinding(outputName)) {
 				return null;
 			}
 			ValueExpr argument = count.getArg();
 			String variableName = null;
 			if (argument != null) {
 				if (!(argument instanceof Var variable) || variable.getClass() != Var.class || variable.hasValue()
-						|| variable.getName() == null) {
+						|| variable.isConstant() || variable.isVariableScopeChange() || variable.hasApiInputOrigin()
+						|| variable.getGraphContextDepth() != 0 || variable.getName() == null) {
 					return null;
 				}
 				variableName = variable.getName();
