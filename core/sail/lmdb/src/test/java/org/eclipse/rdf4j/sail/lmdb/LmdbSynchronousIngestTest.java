@@ -1335,6 +1335,8 @@ class LmdbSynchronousIngestTest {
 			LmdbSailStore backing = fixture.store.getBackingStore();
 			try (SailDataset dataset = backing.getExplicitSailSource().dataset(IsolationLevels.SNAPSHOT);
 					CloseableIteration<? extends Statement> rows = dataset.getStatements(null, null, null)) {
+				var replayDataset = (LmdbSailStore.LmdbSailDataset) dataset;
+				replayDataset.validateBoundStatementReplaySnapshot();
 				// Past the single pulls, so that the scan holds rows it read before the failure.
 				for (int i = 0; i < 3; i++) {
 					assertTrue(rows.hasNext());
@@ -1358,6 +1360,9 @@ class LmdbSynchronousIngestTest {
 						"a row read before the failure must not be handed out once the namespace state is unknown");
 				assertTrue(uncertain.getMessage().contains("namespace commit outcome is uncertain"),
 						uncertain.getMessage());
+				SailException replayFailure = assertThrows(SailException.class,
+						replayDataset::validateBoundStatementReplaySnapshot);
+				assertEquals(uncertain.getMessage(), replayFailure.getMessage());
 			}
 			fixture.store.getBackingStore().rollback();
 		} catch (Throwable failure) {

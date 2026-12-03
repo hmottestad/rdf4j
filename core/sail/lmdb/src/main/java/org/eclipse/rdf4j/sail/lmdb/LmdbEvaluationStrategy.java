@@ -31,6 +31,7 @@ import org.eclipse.rdf4j.query.algebra.ArbitraryLengthPath;
 import org.eclipse.rdf4j.query.algebra.Distinct;
 import org.eclipse.rdf4j.query.algebra.Graph;
 import org.eclipse.rdf4j.query.algebra.Group;
+import org.eclipse.rdf4j.query.algebra.Join;
 import org.eclipse.rdf4j.query.algebra.LeftJoin;
 import org.eclipse.rdf4j.query.algebra.Projection;
 import org.eclipse.rdf4j.query.algebra.ProjectionElem;
@@ -47,6 +48,8 @@ import org.eclipse.rdf4j.query.algebra.evaluation.impl.DefaultEvaluationStrategy
 import org.eclipse.rdf4j.query.algebra.evaluation.impl.EvaluationStatistics;
 import org.eclipse.rdf4j.query.algebra.evaluation.impl.GraphFrameBindings;
 import org.eclipse.rdf4j.query.algebra.evaluation.impl.QueryEvaluationContext;
+import org.eclipse.rdf4j.query.algebra.evaluation.impl.evaluationsteps.LeftJoinQueryEvaluationStep.ReplayValueCapturer;
+import org.eclipse.rdf4j.query.algebra.evaluation.impl.evaluationsteps.StatementPatternQueryEvaluationStep;
 import org.eclipse.rdf4j.query.algebra.evaluation.impl.restrictions.RestrictionCompiler;
 import org.eclipse.rdf4j.query.algebra.evaluation.impl.restrictions.RestrictionPlanProvider;
 import org.eclipse.rdf4j.query.algebra.evaluation.iterator.PathIteration;
@@ -265,6 +268,20 @@ final class LmdbEvaluationStrategy extends DefaultEvaluationStrategy {
 	private static boolean simpleUnboundEndpoint(Var var) {
 		return var.getClass() == Var.class && !var.hasValue() && !var.isBNode() && !var.isConstant()
 				&& !var.isVariableScopeChange() && var.getGraphContextDepth() == 0 && var.getName() != null;
+	}
+
+	@Override
+	protected QueryEvaluationStep prepare(StatementPattern node, QueryEvaluationContext context) {
+		QueryEvaluationStep step = super.prepare(node, context);
+		if (pinnedStatementSource && node.getParentNode() instanceof Join join && join.getClass() == Join.class
+				&& join.getRightArg() == node && !join.isMergeJoin()
+				&& step.getClass() == StatementPatternQueryEvaluationStep.class
+				&& statementSource.statementReplayCapturer() instanceof ReplayValueCapturer capture) {
+			((StatementPatternQueryEvaluationStep) step).enableBoundProbeReplay(
+					join.getLeftArg().getAssuredBindingNames(), statementSource::validateBoundStatementReplaySnapshot,
+					capture);
+		}
+		return step;
 	}
 
 	@Override

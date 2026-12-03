@@ -124,6 +124,7 @@ public class StatementPatternQueryEvaluationStep implements QueryEvaluationStep,
 	private final Function<BindingSet, Value> getContextBinding;
 
 	private final PreparedRestrictionPlan restrictionPlan;
+	private QueryEvaluationStep boundProbeReplay;
 
 	// We try to do as much work as possible in the constructor.
 	// With the aim of making the evaluate method as cheap as possible.
@@ -595,12 +596,23 @@ public class StatementPatternQueryEvaluationStep implements QueryEvaluationStep,
 			// https://www.w3.org/TR/sparql11-query/#assignment
 			return QueryEvaluationStep.EMPTY_ITERATION;
 		} else {
-			CloseableIteration<BindingSet> iteration = getIteration(prepareBindings(bindings));
-			if (iteration == null) {
-				return QueryEvaluationStep.EMPTY_ITERATION;
-			}
-			return iteration;
+			BindingSet prepared = prepareBindings(bindings);
+			return boundProbeReplay == null ? evaluatePreparedProbe(prepared) : boundProbeReplay.evaluate(prepared);
 		}
+	}
+
+	/** Configure the prepared leaf so adaptive rebinding retains the same snapshot-local memo. */
+	@InternalUseOnly
+	public final void enableBoundProbeReplay(Set<String> assuredInput, Runnable checkSnapshot,
+			LeftJoinQueryEvaluationStep.ReplayValueCapturer captureValue) {
+		boundProbeReplay = BoundStatementReplay.prepare(statementPatternForMetrics, assuredInput, context,
+				checkSnapshot,
+				captureValue, this::evaluatePreparedProbe);
+	}
+
+	private CloseableIteration<BindingSet> evaluatePreparedProbe(BindingSet bindings) {
+		CloseableIteration<BindingSet> iteration = getIteration(bindings);
+		return iteration == null ? QueryEvaluationStep.EMPTY_ITERATION : iteration;
 	}
 
 	/** Prepare the immediate projection's private scan without changing the standalone or restricted step. */

@@ -18712,6 +18712,12 @@ class LmdbSailStore implements SailStore {
 			ensureSnapshot();
 		}
 
+		void validateBoundStatementReplaySnapshot() {
+			// A replayed row has no cursor admission to check the attempt or the fixed-map reader's state.
+			nativeSourceReplay.checkpointNow();
+			ensureRowSnapshot(false);
+		}
+
 		Function<Value, Value> statementReplayCapturer() {
 			return valueStore.valueReplayCapturer(readView.valueSnapshot());
 		}

@@ -10,7 +10,7 @@ Each row below compares variants within the same experiment. Elapsed times are m
 
 | Query and change | Elapsed before → after | Allocated before → after |
 | --- | ---: | ---: |
-| 21.6M procurement rows, count them with certified OPTIONAL projection | 16.161 → 13.130 s | 20.332 → 15.615 GB |
+| Count 21.6M procurement rows, original evaluator versus the batch with certified OPTIONAL projection | 16.161 → 13.130 s | 20.332 → 15.615 GB |
 | Same count workload, isolate direct DISTINCT hashing | 13.262 → 12.969 s | 15.960 → 15.614 GB |
 | Read every term of the same 21.6M rows, isolate compact binding iteration | 21.021 → 19.378 s | 48.660 → 27.838 GB |
 | 14.56M-statement out-degree histogram, introduce indexed grouped counts | 6.778 → 2.157 s | 7.088 → 2.871 GB |
@@ -20,6 +20,10 @@ Each row below compares variants within the same experiment. Elapsed times are m
 In every fork the compact iterator produced 21,600,000 rows and the same lexical checksum (4,195,924,284,927,206,724). Elapsed time improved in all three pairs, by 2.9% to 8.0%. Median query-thread CPU fell from 20.864 s to 19.126 s. Median GC time rose from 153 ms to 243 ms and the sum of per-pool peaks rose from 3.725 GB to 3.833 GB. The latter can include peaks at different times. See `logs/full-iterator-terms` under the campaign directory for the per-fork logs. A separate recording of ten 10,000-award term reads sampled zero linked-map entries allocated by result expansion. Canonical binding creation and OPTIONAL replay accounted for 42.7% and 36.2% of sampled allocation, respectively.
 
 All 27 runs of the three-way histogram comparison returned the original 24 ordered buckets. Its timing log is `histogram-timing.log` under the corpus directory. The steady-state recording under `warmed-histogram-profile` shows repeated prefix comparisons and replay-safepoint checks inside the ordinary cursor. The buffer change primarily reduced allocation.
+
+The full-term improvement also carries over to the repository's SPARQL JSON writer. On 4,096 awards it emitted exactly 1,633,990,235 bytes with SHA-256 `273ffa9f1b77177cbd9fd93e0e117f3de7473dff02461e6f80769dba7702d1ce` from both evaluators. The 442,368-row serialization allocated 1.384 GB with the ordinary iterator and 0.972 GB with the compact iterator. This single pair verifies output and allocation. See `logs/json-digest-4096` under the campaign directory.
+
+For class linkage, the final bounded probe cache uses the exact prepared statement and pinned snapshot. Admission needs a repeated canonical input ID, and publication needs a fully consumed physical probe. Custom accessors keep ordinary evaluation. The cache yielded all 56 ordered typed rows in four alternating baseline and candidate JVMs. Median time fell from 9.040 s to 8.055 s (10.9%), CPU from 9.024 s to 8.037 s, and allocation from 15.300 GB to 13.869 GB. Selective queries took about 0.24 ms longer in the control, and the unique-key control still opened the physical lookup 32,768 times. Reentrant close and cancellation during a replay checkpoint have focused regression coverage. Raw results are in `/private/tmp/rdf4j-q8-bound-probe.xlXJRV/q8-matched-final`.
 
 ## Progress
 
