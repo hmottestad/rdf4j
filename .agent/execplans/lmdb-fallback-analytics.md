@@ -4,6 +4,23 @@
 
 An application running SPARQL through LMDB with native evaluation and direct adjacency disabled should spend less time and allocate fewer bytes producing the same RDF results. The two starting workloads are a 28-column procurement report with nested OPTIONALs and DISTINCT, and a buyer report that groups awards and sums their decimal prices. Both use ordinary LMDB indexes through the Java evaluation strategy.
 
+## Measured results
+
+Each row below compares variants within the same experiment. Elapsed times are medians across three fresh JVM forks per variant. Allocation is per complete query on the consuming thread. The procurement runs check row counts or a checksum of all projected terms. The histogram runs compare every ordered RDF term. The experiments had separate reference runs, so their percentage improvements cannot be added.
+
+| Query and change | Elapsed before → after | Allocated before → after |
+| --- | ---: | ---: |
+| 21.6M procurement rows, count them with certified OPTIONAL projection | 16.161 → 13.130 s | 20.332 → 15.615 GB |
+| Same count workload, isolate direct DISTINCT hashing | 13.262 → 12.969 s | 15.960 → 15.614 GB |
+| Read every term of the same 21.6M rows, isolate compact binding iteration | 21.021 → 19.378 s | 48.660 → 27.838 GB |
+| 14.56M-statement out-degree histogram, introduce indexed grouped counts | 6.778 → 2.157 s | 7.088 → 2.871 GB |
+| Same histogram, fuse the nested counts | 1.832 → 0.388 s | 2.607 → 0.324 GB |
+| Same fused histogram, reuse the exact cursor's key buffers | 0.388 → 0.391 s | 324.35 → 3.98 MB |
+
+In every fork the compact iterator produced 21,600,000 rows and the same lexical checksum (4,195,924,284,927,206,724). Elapsed time improved in all three pairs, by 2.9% to 8.0%. Median query-thread CPU fell from 20.864 s to 19.126 s. Median GC time rose from 153 ms to 243 ms and the sum of per-pool peaks rose from 3.725 GB to 3.833 GB. The latter can include peaks at different times. See `logs/full-iterator-terms` under the campaign directory for the per-fork logs. A separate recording of ten 10,000-award term reads sampled zero linked-map entries allocated by result expansion. Canonical binding creation and OPTIONAL replay accounted for 42.7% and 36.2% of sampled allocation, respectively.
+
+All 27 runs of the three-way histogram comparison returned the original 24 ordered buckets. Its timing log is `histogram-timing.log` under the corpus directory. The steady-state recording under `warmed-histogram-profile` shows repeated prefix comparisons and replay-safepoint checks inside the ordinary cursor. The buffer change primarily reduced allocation.
+
 ## Progress
 
 - [x] 2026-12-03 21:15 UTC — Verify route, cardinality, and profiles.
