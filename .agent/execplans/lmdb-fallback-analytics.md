@@ -84,3 +84,9 @@ The revised query-only JFR on the 21.6-million-row counting consumer showed 22.3
 The integrated prefix and grouped-count changes returned all 24 original histogram rows, and the independent MemoryStore comparison still matched all 156 result bags. The integrated recording allocated 2.651 GB on the query thread. Its diagnostics ran during a build, so use the isolated interval comparisons above for throughput.
 
 The implementation branch is `GH-0000-lmdb-fallback-analytics`. Keep the binding-mask correctness fix, OPTIONAL projection, aggregate arithmetic, grouped index count, and cursor allocation change as independent commits with their focused tests. The procurement workloads and cross-store integration oracle have a separate benchmark commit. Commit subsequent candidates individually after verification.
+
+The theme benchmark now takes independent JMH parameters for native evaluation and direct adjacency on initial load and cached-store reopen. To reproduce the catalog workload from the repository, run the following command from the checkout containing the intended fixture. Change the query index to 8 to run the class-linkage matrix. Each plan snapshot records the effective settings.
+
+    scripts/run-single-benchmark.sh --module core/sail/lmdb --class org.eclipse.rdf4j.sail.lmdb.benchmark.ThemeQueryBenchmark --method executeQuery --param themeName=ANALYTICS --param z_queryIndex=6 --param nativeEvaluationEnabled=false --param directAdjacencyEnabled=false --forks 3
+
+The full query-evaluation module passed 4,720 tests with zero failures, zero errors and two skips. This run includes the combined projection, DISTINCT hash and numeric changes. The independently compiled catalog benchmark test passed its cold-load and cached-reopen checks. Both runs completed the repository formatting checks.
