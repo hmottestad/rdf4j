@@ -62,6 +62,7 @@ import org.eclipse.rdf4j.sail.lmdb.evaluation.LmdbGroupCountHistogram;
 import org.eclipse.rdf4j.sail.lmdb.evaluation.LmdbIndexedDistinct;
 import org.eclipse.rdf4j.sail.lmdb.evaluation.LmdbIndexedDistinctCount;
 import org.eclipse.rdf4j.sail.lmdb.evaluation.LmdbIndexedExistsCount;
+import org.eclipse.rdf4j.sail.lmdb.evaluation.LmdbIndexedTwoPatternGroup;
 import org.eclipse.rdf4j.sail.lmdb.evaluation.LmdbIndexedFilteredCount;
 import org.eclipse.rdf4j.sail.lmdb.evaluation.LmdbWeightedGroup;
 
@@ -339,6 +340,11 @@ final class LmdbEvaluationStrategy extends DefaultEvaluationStrategy {
 					() -> super.prepare(node, context));
 			if (existsCount != null) {
 				return existsCount;
+			}
+			QueryEvaluationStep twoPatternGroup = LmdbIndexedTwoPatternGroup.prepare(node, context, tripleSource,
+					stockFilterStatistics, () -> super.prepare(node, context));
+			if (twoPatternGroup != null) {
+				return twoPatternGroup;
 			}
 			QueryEvaluationStep histogram = LmdbGroupCountHistogram.prepare(node, context, tripleSource,
 					() -> super.prepare(node, context));

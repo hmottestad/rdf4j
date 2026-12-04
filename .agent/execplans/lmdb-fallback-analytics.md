@@ -23,6 +23,7 @@ Each row below compares variants within the same experiment. Elapsed times are m
 | Namespace statement share, evaluate the namespace once per counted predicate | 12.780 s → 22.1 ms | 17.177 GB → 4.08 MB |
 | Literal datatype histogram, reject mismatching IDs before creating statements and bindings | 1.745 → 0.946 s | 4.673 → 2.236 GB |
 | High in-degree objects, compare the counted object run with HAVING before retaining the group | 6.164 → 0.358 s | 6.062 GB → 4.43 MB |
+| Class–predicate usage, multiply matching counts from two ordinary index scans | 3.768 → 1.116 s | 9.290 GB → 6.02 MB |
 
 In every fork the compact iterator produced 21,600,000 rows and the same lexical checksum (4,195,924,284,927,206,724). Elapsed time improved in all three pairs, by 2.9% to 8.0%. Median query-thread CPU fell from 20.864 s to 19.126 s. Median GC time rose from 153 ms to 243 ms and the sum of per-pool peaks rose from 3.725 GB to 3.833 GB. The latter can include peaks at different times. See `logs/full-iterator-terms` under the campaign directory for the per-fork logs. A separate recording of ten 10,000-award term reads sampled zero linked-map entries allocated by result expansion. Canonical binding creation and OPTIONAL replay accounted for 42.7% and 36.2% of sampled allocation, respectively.
 
@@ -62,6 +63,8 @@ The buyer SUM allocated 38.557 MB before and 34.174 MB after. Its paired time di
 - [ ] Verify cumulative results and performance controls.
 
 ## Observations and decisions
+
+The class–predicate usage report previously opened the right side of its join 3,057,507 times. Two ordinary scans now meet on the common variable and accumulate the multiplicities for each pair of group keys. Six warm measurements per variant matched 141 ordered RDF rows representing 11,470,579 logical matches. The sparse control improved from 6.963 to 4.819 ms, although repositioning the cursors increased allocation from 0.322 to 1.305 MB. The skewed and unfiltered controls also improved and preserved duplicate contributions from the explicit and inferred statement planes. With learning enabled, the new strategy recorded the complete original filter population of 11,470,579 passing and 3,057,507 rejected rows. The ordinary adaptive strategy recorded 533 passing and 363 rejected observations while using the original filter placement. Separate static instrumentation verified the full population. The settings, results, and callback diagnostics are in `/private/tmp/rdf4j-q7-ordinary.FK0EwL`.
 
 The high in-degree query reads 4,492,815 distinct object runs from one ordinary index. It applies the group-key filter to each run and counts its full multiplicity in selectivity feedback. Only 114 groups pass HAVING. Three paired forks against `a962fffa8a` returned the same 114 ordered RDF rows and reduced elapsed time by 93.4% to 94.2%. Both stock learners recorded 10,879,049 passing and 3,682,061 rejected statements. The index path leaves opaque constants, scopes and callbacks to ordinary evaluation. Public query checks also matched when a native predicate changed between preparation, evaluation and the first pull. A warmed recording attributed 78.7% of query-thread CPU samples to advancing the exact cursor. The paired timings, typed results, JFR and fixed-predicate controls are under `/private/tmp/rdf4j-q9-post-group-threshold.wmCRP3`.
 

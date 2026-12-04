@@ -218,7 +218,7 @@ public final class LmdbIndexedDistinctCount {
 				: ordinary.evaluate(bindings);
 	}
 
-	private static boolean stockInvocationBindings(BindingSet bindings) {
+	static boolean stockInvocationBindings(BindingSet bindings) {
 		Class<?> type = bindings.getClass();
 		return bindings == EmptyBindingSet.getInstance() || type == ArrayBindingSet.class
 				|| type == MapBindingSet.class || type == QueryBindingSet.class;
