@@ -18,6 +18,7 @@ import static org.eclipse.rdf4j.sail.lmdb.evaluation.NativeLmdbQuerySource.UNKNO
 import java.io.IOException;
 import java.util.Collections;
 import java.util.Iterator;
+import java.util.Set;
 import java.util.function.BiConsumer;
 import java.util.function.Supplier;
 
@@ -43,17 +44,34 @@ import org.eclipse.rdf4j.query.QueryEvaluationException;
 import org.eclipse.rdf4j.query.QueryInterruptedException;
 import org.eclipse.rdf4j.query.algebra.Compare;
 import org.eclipse.rdf4j.query.algebra.Count;
+import org.eclipse.rdf4j.query.algebra.Difference;
+import org.eclipse.rdf4j.query.algebra.Distinct;
+import org.eclipse.rdf4j.query.algebra.Extension;
 import org.eclipse.rdf4j.query.algebra.Filter;
+import org.eclipse.rdf4j.query.algebra.Graph;
 import org.eclipse.rdf4j.query.algebra.Group;
 import org.eclipse.rdf4j.query.algebra.GroupElem;
+import org.eclipse.rdf4j.query.algebra.Intersection;
 import org.eclipse.rdf4j.query.algebra.Join;
+import org.eclipse.rdf4j.query.algebra.Lateral;
+import org.eclipse.rdf4j.query.algebra.LeftJoin;
+import org.eclipse.rdf4j.query.algebra.MultiProjection;
+import org.eclipse.rdf4j.query.algebra.Order;
+import org.eclipse.rdf4j.query.algebra.Projection;
 import org.eclipse.rdf4j.query.algebra.QueryModelNode;
+import org.eclipse.rdf4j.query.algebra.QueryRoot;
+import org.eclipse.rdf4j.query.algebra.Reduced;
+import org.eclipse.rdf4j.query.algebra.Service;
+import org.eclipse.rdf4j.query.algebra.Slice;
 import org.eclipse.rdf4j.query.algebra.StatementPattern;
+import org.eclipse.rdf4j.query.algebra.SubQueryValueOperator;
 import org.eclipse.rdf4j.query.algebra.TupleExpr;
+import org.eclipse.rdf4j.query.algebra.Union;
 import org.eclipse.rdf4j.query.algebra.ValueConstant;
 import org.eclipse.rdf4j.query.algebra.ValueExpr;
 import org.eclipse.rdf4j.query.algebra.Var;
 import org.eclipse.rdf4j.query.algebra.VariableScopeChange;
+import org.eclipse.rdf4j.query.algebra.Window;
 import org.eclipse.rdf4j.query.algebra.evaluation.QueryEvaluationStep;
 import org.eclipse.rdf4j.query.algebra.evaluation.TripleSource;
 import org.eclipse.rdf4j.query.algebra.evaluation.impl.EvaluationStatistics;
@@ -75,6 +93,10 @@ public final class LmdbIndexedTwoPatternGroup {
 
 	// Amortize seek and cursor repositioning when only a few prefixes separate the two inputs.
 	private static final int SEQUENTIAL_READS_BEFORE_SEEK = 8;
+	private static final Set<Class<?>> STOCK_FILTER_ANCESTORS = Set.of(QueryRoot.class, Projection.class,
+			MultiProjection.class, Extension.class, Group.class, Filter.class, Order.class, Slice.class, Distinct.class,
+			Reduced.class, Window.class, Graph.class, Join.class, LeftJoin.class, Union.class, Difference.class,
+			Intersection.class, Lateral.class, Service.class);
 
 	private LmdbIndexedTwoPatternGroup() {
 	}
@@ -109,6 +131,9 @@ public final class LmdbIndexedTwoPatternGroup {
 		}
 		Filter filter = oneFilter(outerFilter, leftShape.filter(), rightShape.filter());
 		if (filter == null && (outerFilter != null || leftShape.filter() != null || rightShape.filter() != null)) {
+			return null;
+		}
+		if (filter != null && !hasStockFilterAncestors(group)) {
 			return null;
 		}
 		Exclusion exclusion = filter == null ? null : Exclusion.prepare(filter);
@@ -198,6 +223,21 @@ public final class LmdbIndexedTwoPatternGroup {
 	private static boolean unreportedLocal(QueryModelNode node) {
 		return !(node instanceof VariableScopeChange scoped && scoped.isVariableScopeChange())
 				&& !node.isRuntimeTelemetryEnabled() && !node.isExecutionSummaryEnabled();
+	}
+
+	static boolean hasStockFilterAncestors(Group group) {
+		for (QueryModelNode ancestor = group.getParentNode(); ancestor != null; ancestor = ancestor.getParentNode()) {
+			Class<?> type = ancestor.getClass();
+			if (ancestor instanceof SubQueryValueOperator) {
+				// The stock FILTER scope walk ends at the first subquery expression.
+				return true;
+			}
+			if (!STOCK_FILTER_ANCESTORS.contains(type)) {
+				// An opaque parent accessor can be observable when ordinary FILTER opens its input.
+				return false;
+			}
+		}
+		return true;
 	}
 
 	private static String commonVariable(StatementPattern left, StatementPattern right) {

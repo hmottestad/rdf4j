@@ -56,7 +56,9 @@ import org.eclipse.rdf4j.query.algebra.Filter;
 import org.eclipse.rdf4j.query.algebra.Group;
 import org.eclipse.rdf4j.query.algebra.GroupElem;
 import org.eclipse.rdf4j.query.algebra.Join;
+import org.eclipse.rdf4j.query.algebra.QueryModelNode;
 import org.eclipse.rdf4j.query.algebra.SingletonSet;
+import org.eclipse.rdf4j.query.algebra.Slice;
 import org.eclipse.rdf4j.query.algebra.StatementPattern;
 import org.eclipse.rdf4j.query.algebra.ValueConstant;
 import org.eclipse.rdf4j.query.algebra.ValueExpr;
@@ -512,6 +514,35 @@ class LmdbIndexedTwoPatternGroupTest {
 	}
 
 	@Test
+	void opaqueEnclosingOperatorsKeepOrdinaryFilterCallbackTiming() {
+		seedFeedback();
+		try (var dataset = NativeQuerySourceAccess.openExplicitDataset(store)) {
+			var source = new SailDatasetTripleTermSource(VF, dataset);
+			var ordinary = new DefaultEvaluationStrategy(source, null, null, 0, new EvaluationStatistics());
+			var lmdb = new LmdbEvaluationStrategy(source, null, null, 0, new EvaluationStatistics(), false);
+			long opened = LmdbPrefixRunPlan.OPENED.get();
+			assertThat(opaqueAncestorReads(lmdb)).isEqualTo(opaqueAncestorReads(ordinary));
+			assertThat(LmdbPrefixRunPlan.OPENED.get()).isEqualTo(opened);
+		}
+	}
+
+	private static List<Integer> opaqueAncestorReads(DefaultEvaluationStrategy strategy) {
+		var algebra = feedbackGroup(true);
+		var reads = new AtomicInteger();
+		var outer = new Slice(algebra.group(), 0L, 20L) {
+			@Override
+			public QueryModelNode getParentNode() {
+				reads.incrementAndGet();
+				return super.getParentNode();
+			}
+		};
+		var prepared = strategy.precompile(outer, new QueryEvaluationContext.Minimal(null));
+		int preparationReads = reads.get();
+		assertFeedbackRows(Iterations.asList(prepared.evaluate(EmptyBindingSet.getInstance())));
+		return List.of(preparationReads, reads.get() - preparationReads);
+	}
+
+	@Test
 	void nestedExistsKeepsSubqueryFeedbackSuppression() {
 		repository.shutDown();
 		open(path.resolve("learning-in-exists"), true);
@@ -637,7 +668,8 @@ class LmdbIndexedTwoPatternGroupTest {
 		joined.setBindingSets(List.of(member(C1, P), member(C1, Q)));
 		var ordinaryGroup = new Group(new Filter(joined, compare.clone()), List.of("type", "p"),
 				List.of(new GroupElem("n", new Count(null))));
-		var ordinary = new DefaultEvaluationStrategy(fixture.triples(), null).precompile(ordinaryGroup, fixture.context());
+		var ordinary = new DefaultEvaluationStrategy(fixture.triples(), null).precompile(ordinaryGroup,
+				fixture.context());
 		var indexed = LmdbIndexedTwoPatternGroup.prepare(group, fixture.context(), fixture.triples(),
 				new EvaluationStatistics(), () -> ordinary);
 		var chosen = indexed == null ? ordinary : indexed;
