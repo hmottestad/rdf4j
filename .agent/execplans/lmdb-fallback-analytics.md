@@ -4,7 +4,24 @@
 
 An application running SPARQL through LMDB with native evaluation and direct adjacency disabled should spend less time and allocate fewer bytes producing the same RDF results. The two starting workloads are a 28-column procurement report with nested OPTIONALs and DISTINCT, and a buyer report that groups awards and sums their decimal prices. Both use ordinary LMDB indexes through the Java evaluation strategy.
 
-## Measured results
+## Original and integrated analytical query results
+
+The complete 14,561,110-statement corpus was queried at the original revision `fcef900358` and integrated revision `167413fd97`. Both used the same JDK, heap and physical indexes, with native evaluation and adjacency disabled. Each catalog query had one warm-up and one measured execution per revision. Which revision ran first alternated across queries. Every ordered row, including all RDF term types, had the same fingerprint on both revisions. These direct elapsed-time comparisons complement the multi-fork experiments for individual changes below.
+
+| Catalog query | Original | Integrated | Speedup | Allocated on query thread |
+| --- | ---: | ---: | ---: | ---: |
+| Q5 · Literal datatype histogram | 1.9622 s | 0.3282 s | 5.98× | 6,073.66 → 0.20 MB |
+| Q6 · Out-degree histogram | 5.7936 s | 0.3215 s | 18.02× | 7,090.51 → 3.98 MB |
+| Q7 · Class–predicate usage | 3.8847 s | 1.1065 s | 3.51× | 9,290.70 → 6.02 MB |
+| Q8 · Class linkage | 8.8470 s | 1.9507 s | 4.54× | 15,647.49 → 88.39 MB |
+| Q9 · High in-degree objects | 7.9994 s | 0.3620 s | 22.10× | 7,799.40 → 4.05 MB |
+| Q10 · Subjects occurring as objects | 10.4402 s | 0.4846 s | 21.54× | 8,921.77 → 3.14 MB |
+| Q11 · Predicate selectivity | 9.4665 s | 0.9708 s | 9.75× | 6,903.34 → 4.49 MB |
+| Q12 · Namespace statement share | 12.5625 s | 0.0210 s | 597.34× | 17,178.21 → 3.92 MB |
+
+The runner, class origins, first-row latency, CPU time, result hashes and per-fork logs are in `/private/tmp/rdf4j-q8-linkage.EKzvMq/branch-matrix`. The fresh Q8 recording from `167413fd97` sampled 949 of 951 Java stacks in counted group processing. Of these, 337 were in replay checks made by the exact index cursor. Three requests arriving during the edge scan stopped and closed the worker in 0.27–32.51 ms, releasing every reservation.
+
+## Measurements of individual changes
 
 Each row below compares variants within the same experiment. Elapsed times are medians from warmed executions in fresh JVM forks. Allocation is per complete query on the consuming thread. The procurement runs check row counts or a checksum of all projected terms. The histogram runs compare every ordered RDF term. The experiments had separate reference runs, so their percentage improvements cannot be added.
 
