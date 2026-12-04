@@ -16,8 +16,8 @@ The starting points are `LmdbNativeAggregatePlanner`, `NativeGroupStep` and `Nat
 - [x] Verify pricing of covering adjacency metadata.
 - [x] Profile class linkage and sparse controls.
 - [x] Evaluate counted joins and domain difference.
-- [ ] in_progress — Retire covered ordinary analytical routes.
-- [ ] Verify combined native and ordinary suites.
+- [x] Retire covered ordinary analytical routes.
+- [ ] in_progress — Verify combined native and ordinary suites.
 
 ## Milestones and acceptance
 
@@ -67,3 +67,5 @@ The split-key prototype joined train services and track sections on their shared
 For Q8, CPU profiles of the serial type-matrix scan showed a repeated type lookup for each target. The new alternative builds a query-budgeted table from counted memberships and reuses it while scanning edges, including the multiplicity of repeated graph occurrences. It shares the reducer with the experimental ordinary evaluator. The chooser offers it when the existing co-scan cannot use multiple workers under the configured worker, task and size limits. On the full corpus with one visible processor, elapsed time dropped from 3.702 s to 2.279 s for the same 56 ordered typed rows. All-thread allocation increased about 19%. On four processors both revisions used the parallel type matrix. The two candidate timings bracketed by stock runs were 5.1% faster and 5.0% slower than the corresponding stock midpoints, while stock itself varied by up to 16.3%. Sparse and serving-adjacency controls retained the existing type matrix. The combined Q8 and Q10 focused suite passed all 191 cases. See `/private/tmp/rdf4j-native-counted-membership.8K6lKz/guarded-one-visible-full`, `guarded-four-interleaved` alongside it and `/private/tmp/rdf4j-q8-q10-e716.V346Jg/composed-green/evidence.txt`.
 
 Q10's negative overlap now returns to ordinary evaluation when the native engine is disabled. The positive EXISTS implementation stays available. The original retirement test observed two additional experimental cursors for the negative case. Afterward both engine settings returned the same integer 725,681 on the complete corpus. The native route scanned the two ordered domains, while the disabled route opened zero experimental cursors. All 100 focused cases passed. The additional active-adjacency test with a fixed witness endpoint returned the same 20,000 unmatched values. See `/private/tmp/rdf4j-native-q10-difference.wjBnnY/retirement/full-routing-proof`.
+
+The native-disabled root class-linkage report now uses standard grouping. The original test observed two experimental cursors. After retirement it observed zero and the four expected typed results matched. A direct HAVING and root or nested unordered LIMIT retained the ordinary counted route; this preserves their filter and encounter semantics. All 159 related tests passed. For the four-processor native control, independent instrumentation confirmed identical partition boundaries, 14,561,110 accepted edges and 11,470,579 target probes in each execution. See `/private/tmp/rdf4j-q8-retire.uuA0N0/final-green/evidence.txt` and `/private/tmp/rdf4j-q8-q10-e716.V346Jg/guarded-matrix-counts/identical-co-scan-work.json`.

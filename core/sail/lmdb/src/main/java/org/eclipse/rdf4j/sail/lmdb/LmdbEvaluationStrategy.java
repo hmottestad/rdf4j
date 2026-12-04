@@ -388,7 +388,7 @@ final class LmdbEvaluationStrategy extends DefaultEvaluationStrategy {
 							stockFilterStatistics != null
 									&& (!(stockFilterStatistics instanceof LmdbEvaluationStatistics lmdb)
 											|| !lmdb.recordsFilterOutcomes()),
-							this::membershipLedger)
+							pinnedStatementSource && stockFilterStatistics != null, this::membershipLedger)
 					: null;
 			if (countedInput == null) {
 				countedInput = LmdbWeightedGroup.prepare(node, context, tripleSource);

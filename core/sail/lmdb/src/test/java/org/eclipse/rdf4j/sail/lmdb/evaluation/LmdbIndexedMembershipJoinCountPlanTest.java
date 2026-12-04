@@ -420,7 +420,7 @@ class LmdbIndexedMembershipJoinCountPlanTest {
 
 		private GroupIterator.CountedMembers members(BindingSet bindings) {
 			var scope = new LmdbNativeQueryMemoryScope();
-			var prepared = LmdbIndexedMembershipJoinCount.prepare(group, context, triples, true,
+			var prepared = LmdbIndexedMembershipJoinCount.prepare(group, context, triples, true, false,
 					() -> scope.ledger(memory));
 			assertThat(prepared).isNotNull();
 			return prepared.apply(QueryEvaluationStep.EMPTY, bindings);

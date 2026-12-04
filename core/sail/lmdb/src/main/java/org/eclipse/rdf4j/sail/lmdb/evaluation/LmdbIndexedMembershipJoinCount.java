@@ -38,11 +38,17 @@ import org.eclipse.rdf4j.query.MutableBindingSet;
 import org.eclipse.rdf4j.query.QueryEvaluationException;
 import org.eclipse.rdf4j.query.QueryInterruptedException;
 import org.eclipse.rdf4j.query.algebra.Count;
+import org.eclipse.rdf4j.query.algebra.Extension;
+import org.eclipse.rdf4j.query.algebra.ExtensionElem;
 import org.eclipse.rdf4j.query.algebra.Filter;
 import org.eclipse.rdf4j.query.algebra.Group;
 import org.eclipse.rdf4j.query.algebra.GroupElem;
 import org.eclipse.rdf4j.query.algebra.Join;
+import org.eclipse.rdf4j.query.algebra.Order;
+import org.eclipse.rdf4j.query.algebra.OrderElem;
+import org.eclipse.rdf4j.query.algebra.Projection;
 import org.eclipse.rdf4j.query.algebra.QueryModelNode;
+import org.eclipse.rdf4j.query.algebra.QueryRoot;
 import org.eclipse.rdf4j.query.algebra.StatementPattern;
 import org.eclipse.rdf4j.query.algebra.TupleExpr;
 import org.eclipse.rdf4j.query.algebra.Var;
@@ -50,6 +56,7 @@ import org.eclipse.rdf4j.query.algebra.VariableScopeChange;
 import org.eclipse.rdf4j.query.algebra.evaluation.QueryEvaluationStep;
 import org.eclipse.rdf4j.query.algebra.evaluation.TripleSource;
 import org.eclipse.rdf4j.query.algebra.evaluation.impl.QueryEvaluationContext;
+import org.eclipse.rdf4j.query.algebra.evaluation.impl.evaluationsteps.OrderedEvaluation;
 import org.eclipse.rdf4j.query.algebra.evaluation.impl.evaluationsteps.ScopedUnionInput;
 import org.eclipse.rdf4j.query.algebra.evaluation.iterator.GroupIterator;
 import org.eclipse.rdf4j.sail.lmdb.LmdbPrefixRunCursor;
@@ -79,7 +86,7 @@ public final class LmdbIndexedMembershipJoinCount {
 
 	public static BiFunction<QueryEvaluationStep, BindingSet, GroupIterator.CountedMembers> prepare(Group group,
 			QueryEvaluationContext context, TripleSource source, boolean unobservedFilterOutcomes,
-			Supplier<LmdbQueryMemoryManager.QueryLedger> memory) {
+			boolean singlePinnedSource, Supplier<LmdbQueryMemoryManager.QueryLedger> memory) {
 		if (group.getClass() != Group.class || !unreportedLocal(group) || group.getGroupBindingNames().size() != 2
 				|| group.getGroupElements().size() != 1) {
 			return null;
@@ -123,6 +130,12 @@ public final class LmdbIndexedMembershipJoinCount {
 			return null;
 		}
 		long excluded = relations.excluded() == null ? UNKNOWN_ID : edgeScan.source().idOf(relations.excluded());
+		// A plain report on a pinned stock source has a native type-matrix implementation. A direct HAVING
+		// condition, an unfamiliar wrapper or a composite statement source can still need this ordinary route.
+		if (singlePinnedSource && (relations.excluded() == null || excluded != UNKNOWN_ID)
+				&& hasNativeReportScope(group, element)) {
+			return null;
+		}
 		var plan = new Plan(types, new CountedScans(CountedScan.from(typeScan), CountedScan.from(edgeScan), excluded));
 		var output = new Output(context, context.setBinding(relations.left().getObjectVar().getName()),
 				context.setBinding(relations.right().getObjectVar().getName()));
@@ -130,6 +143,46 @@ public final class LmdbIndexedMembershipJoinCount {
 				? new Input(plan, output, bindings, memory,
 						new NativeCancellationToken(NativeCancellationToken.current()))
 				: null;
+	}
+
+	private static boolean hasNativeReportScope(Group group, GroupElem aggregate) {
+		if (OrderedEvaluation.isRequired(group)) {
+			return false;
+		}
+		boolean projected = false;
+		boolean rootPipeline = false;
+		for (QueryModelNode parent = group.getParentNode(); parent != null; parent = parent.getParentNode()) {
+			Class<?> kind = parent.getClass();
+			if (kind == QueryRoot.class) {
+				return projected && parent.getParentNode() == null && (!rootPipeline || NativeRootPipeline.enabled());
+			}
+			if (!projected && kind == Projection.class) {
+				Projection projection = (Projection) parent;
+				if (projection.getInheritedGraphParameter() != null || projection.getProjectionContext() != null) {
+					return false;
+				}
+				projected = true;
+			} else if (!projected && kind == Extension.class) {
+				for (ExtensionElem alias : ((Extension) parent).getElements()) {
+					if (alias.getClass() != ExtensionElem.class || !aggregate.getName().equals(alias.getName())
+							|| !(alias.getExpr() instanceof Count count) || count.getClass() != Count.class
+							|| !count.equals(aggregate.getOperator())) {
+						return false;
+					}
+				}
+			} else if (kind == Order.class) {
+				for (OrderElem sort : ((Order) parent).getElements()) {
+					if (sort.getClass() != OrderElem.class || !(sort.getExpr() instanceof Var variable)
+							|| variable.getClass() != Var.class || variable.hasValue()) {
+						return false;
+					}
+				}
+				rootPipeline |= projected;
+			} else {
+				return false;
+			}
+		}
+		return false;
 	}
 
 	private static boolean ordinaryPrefix(LmdbSinglePatternPrefix.Scan scan, char first, char middle, char last) {

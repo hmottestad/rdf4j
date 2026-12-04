@@ -36,7 +36,11 @@ import org.eclipse.rdf4j.query.algebra.Filter;
 import org.eclipse.rdf4j.query.algebra.Group;
 import org.eclipse.rdf4j.query.algebra.GroupElem;
 import org.eclipse.rdf4j.query.algebra.Join;
+import org.eclipse.rdf4j.query.algebra.Projection;
+import org.eclipse.rdf4j.query.algebra.ProjectionElem;
+import org.eclipse.rdf4j.query.algebra.ProjectionElemList;
 import org.eclipse.rdf4j.query.algebra.QueryModelNode;
+import org.eclipse.rdf4j.query.algebra.QueryRoot;
 import org.eclipse.rdf4j.query.algebra.Slice;
 import org.eclipse.rdf4j.query.algebra.StatementPattern;
 import org.eclipse.rdf4j.query.algebra.ValueConstant;
@@ -59,6 +63,7 @@ import org.junit.jupiter.api.io.TempDir;
 import org.junit.jupiter.api.parallel.Isolated;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.EnumSource;
+import org.junit.jupiter.params.provider.ValueSource;
 
 @Isolated("Asserts process-wide ordinary prefix activity and LMDB query-memory accounting")
 class LmdbIndexedMembershipJoinCountTest {
@@ -112,7 +117,7 @@ class LmdbIndexedMembershipJoinCountTest {
 	}
 
 	@Test
-	void oneOrdinaryMembershipTableCountsBothEndsAndEdgeMultiplicity() {
+	void rootLinkageUsesStandardGroupingWithNativeDisabled() {
 		try (var connection = repository.getConnection()) {
 			seed(connection);
 			long opened = LmdbPrefixRunPlan.OPENED.get();
@@ -123,8 +128,9 @@ class LmdbIndexedMembershipJoinCountTest {
 					.extracting(row -> row.getValue("first"), row -> row.getValue("second"), row -> row.getValue("n"))
 					.containsExactly(tuple(A, B, integer(8)), tuple(A, C, integer(4)), tuple(B, B, integer(4)),
 							tuple(B, C, integer(2)));
-			assertThat(LmdbPrefixRunPlan.OPENED.get() - opened).as("one membership cursor and one edge cursor")
-					.isEqualTo(2L);
+			assertThat(LmdbPrefixRunPlan.OPENED.get())
+					.as("the migrated report uses standard grouping when native evaluation is disabled")
+					.isEqualTo(opened);
 			assertThat(LmdbPrefixRunPlan.ADJACENCY_OPENED.get()).isEqualTo(adjacency);
 		}
 	}
@@ -154,7 +160,7 @@ class LmdbIndexedMembershipJoinCountTest {
 			long opened = LmdbPrefixRunPlan.OPENED.get();
 			assertRows(explicit(connection, QUERY.replace("FILTER (?p != e:blocked-edge)", "")),
 					cell(A, B, 12), cell(A, C, 10), cell(B, B, 6), cell(B, C, 5));
-			assertThat(LmdbPrefixRunPlan.OPENED.get() - opened).isEqualTo(2L);
+			assertThat(LmdbPrefixRunPlan.OPENED.get()).isEqualTo(opened);
 		}
 	}
 
@@ -166,6 +172,54 @@ class LmdbIndexedMembershipJoinCountTest {
 			long opened = LmdbPrefixRunPlan.OPENED.get();
 			assertRows(explicit(connection, QUERY), cell(A, A, 4), cell(A, B, 10), cell(A, C, 4),
 					cell(B, A, 2), cell(B, B, 5), cell(B, C, 2));
+			assertThat(LmdbPrefixRunPlan.OPENED.get()).isEqualTo(opened);
+		}
+	}
+
+	@ParameterizedTest
+	@ValueSource(booleans = { false, true })
+	void anUnorderedSliceKeepsItsOrdinaryMembershipTable(boolean nested) {
+		try (var connection = repository.getConnection()) {
+			seed(connection);
+			String text = QUERY.replace("ORDER BY ?first ?second", "LIMIT 1");
+			if (nested) {
+				text = text.replace("SELECT ?first ?second (COUNT(*) AS ?n)",
+						"SELECT ?first ?second ?n WHERE { { SELECT ?first ?second (COUNT(*) AS ?n)")
+						+ " } } ORDER BY ?first ?second";
+			}
+			long opened = LmdbPrefixRunPlan.OPENED.get();
+			var rows = QueryResults.asList(explicit(connection, text).evaluate());
+			assertThat(rows).hasSize(1);
+			var selected = rows.getFirst();
+			assertThat(tuple(selected.getValue("first"), selected.getValue("second"), selected.getValue("n")))
+					.isIn(cell(A, B, 8), cell(A, C, 4), cell(B, B, 4), cell(B, C, 2));
+			assertThat(LmdbPrefixRunPlan.OPENED.get() - opened)
+					.as("an unordered LIMIT may observe its input encounter order")
+					.isEqualTo(2L);
+		}
+	}
+
+	@Test
+	void directHavingKeepsItsOrdinaryMembershipTable() {
+		try (var connection = repository.getConnection()) {
+			seed(connection);
+		}
+		try (var dataset = NativeQuerySourceAccess.openExplicitDataset(store)) {
+			var triples = new SailDatasetTripleTermSource(VF, dataset);
+			var strategy = new LmdbEvaluationStrategy(triples, null, null, 0, new EvaluationStatistics(), false);
+			strategy.useQueryOwnedMemory();
+			var group = filterGroup(FilterPlacement.FULL_JOIN).group();
+			var having = new Filter(group,
+					new Compare(Var.of("n"), new ValueConstant(integer(4)), Compare.CompareOp.GE));
+			var query = new QueryRoot(new Projection(having,
+					new ProjectionElemList(new ProjectionElem("first"), new ProjectionElem("second"),
+							new ProjectionElem("n"))));
+			long opened = LmdbPrefixRunPlan.OPENED.get();
+			var rows = Iterations.asList(strategy.precompile(query, new QueryEvaluationContext.Minimal(null))
+					.evaluate(EmptyBindingSet.getInstance()));
+			assertThat(rows)
+					.extracting(row -> row.getValue("first"), row -> row.getValue("second"), row -> row.getValue("n"))
+					.containsExactlyInAnyOrder(cell(A, B, 8), cell(A, C, 4), cell(B, B, 4));
 			assertThat(LmdbPrefixRunPlan.OPENED.get() - opened).isEqualTo(2L);
 		}
 	}
