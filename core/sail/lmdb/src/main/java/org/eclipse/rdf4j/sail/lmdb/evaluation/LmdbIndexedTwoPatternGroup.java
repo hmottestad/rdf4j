@@ -294,7 +294,7 @@ public final class LmdbIndexedTwoPatternGroup {
 		}
 	}
 
-	private record Exclusion(String name, IRI value) {
+	record Exclusion(String name, IRI value) {
 		static Exclusion prepare(Filter filter) {
 			if (!unreportedLocal(filter) || !(filter.getCondition() instanceof Compare compare)
 					|| compare.getClass() != Compare.class || !unreportedLocal(compare)

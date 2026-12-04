@@ -16,6 +16,7 @@ import java.io.IOException;
 import java.util.Optional;
 import java.util.function.BooleanSupplier;
 import java.util.function.Consumer;
+import java.util.function.Supplier;
 
 import org.eclipse.rdf4j.common.annotation.Experimental;
 import org.eclipse.rdf4j.common.annotation.InternalUseOnly;
@@ -64,6 +65,7 @@ import org.eclipse.rdf4j.sail.lmdb.evaluation.LmdbIndexedDistinct;
 import org.eclipse.rdf4j.sail.lmdb.evaluation.LmdbIndexedDistinctCount;
 import org.eclipse.rdf4j.sail.lmdb.evaluation.LmdbIndexedExistsCount;
 import org.eclipse.rdf4j.sail.lmdb.evaluation.LmdbIndexedFilteredCount;
+import org.eclipse.rdf4j.sail.lmdb.evaluation.LmdbIndexedMembershipJoinCount;
 import org.eclipse.rdf4j.sail.lmdb.evaluation.LmdbIndexedTwoPatternGroup;
 import org.eclipse.rdf4j.sail.lmdb.evaluation.LmdbWeightedGroup;
 
@@ -84,6 +86,8 @@ final class LmdbEvaluationStrategy extends DefaultEvaluationStrategy {
 	private final LmdbSailDataset statementSource;
 	private final EvaluationStatistics stockFilterStatistics;
 	private final boolean pinnedStatementSource;
+	private boolean queryOwnedMemory;
+	private Supplier<LmdbQueryMemoryManager.QueryLedger> membershipMemory;
 
 	LmdbEvaluationStrategy(TripleSource tripleSource, Dataset dataset, FederatedServiceResolver serviceResolver,
 			long iterationCacheSyncTreshold, EvaluationStatistics evaluationStatistics, boolean trackResultSize) {
@@ -97,6 +101,17 @@ final class LmdbEvaluationStrategy extends DefaultEvaluationStrategy {
 								: null;
 		this.pinnedStatementSource = statementSource != null && statementSource.canReplayStatementRows()
 				&& tripleSource instanceof SailDatasetTripleTermSource source && source.hasStableStatementRelation();
+	}
+
+	void useQueryOwnedMemory() {
+		queryOwnedMemory = true;
+	}
+
+	private synchronized LmdbQueryMemoryManager.QueryLedger membershipLedger() {
+		if (membershipMemory == null) {
+			membershipMemory = LmdbIndexedMembershipJoinCount.queryMemoryScope();
+		}
+		return membershipMemory.get();
 	}
 
 	@Override
@@ -368,7 +383,16 @@ final class LmdbEvaluationStrategy extends DefaultEvaluationStrategy {
 			if (datatypeInput != null) {
 				return prepareGroup(node, context, datatypeInput);
 			}
-			var countedInput = LmdbWeightedGroup.prepare(node, context, tripleSource);
+			var countedInput = queryOwnedMemory
+					? LmdbIndexedMembershipJoinCount.prepare(node, context, tripleSource,
+							stockFilterStatistics != null
+									&& (!(stockFilterStatistics instanceof LmdbEvaluationStatistics lmdb)
+											|| !lmdb.recordsFilterOutcomes()),
+							this::membershipLedger)
+					: null;
+			if (countedInput == null) {
+				countedInput = LmdbWeightedGroup.prepare(node, context, tripleSource);
+			}
 			if (countedInput != null) {
 				return prepareGroup(node, context, countedInput);
 			}

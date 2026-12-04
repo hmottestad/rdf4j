@@ -59,6 +59,7 @@ import org.eclipse.rdf4j.query.QueryInterruptedException;
 import org.eclipse.rdf4j.query.algebra.BindingSetAssignment;
 import org.eclipse.rdf4j.query.algebra.TupleExpr;
 import org.eclipse.rdf4j.query.algebra.evaluation.EvaluationStrategy;
+import org.eclipse.rdf4j.query.algebra.evaluation.TripleSource;
 import org.eclipse.rdf4j.query.algebra.evaluation.util.ExternalValuePreparation;
 import org.eclipse.rdf4j.query.algebra.helpers.AbstractQueryModelVisitor;
 import org.eclipse.rdf4j.query.explanation.Explanation;
@@ -1024,6 +1025,16 @@ public class LmdbStoreConnection extends SailSourceConnection implements SailRes
 		// assume the triple is not yet present in the triple store
 		sailChangedEvent.setStatementsAdded(true);
 		return ret;
+	}
+
+	@Override
+	protected EvaluationStrategy getEvaluationStrategy(Dataset dataset, TripleSource source) {
+		EvaluationStrategy strategy = super.getEvaluationStrategy(dataset, source);
+		if (strategy instanceof LmdbEvaluationStrategy ordinary) {
+			// Sail creates this strategy and statement source for exactly one evaluation attempt.
+			ordinary.useQueryOwnedMemory();
+		}
+		return strategy;
 	}
 
 	@Override

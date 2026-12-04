@@ -1203,9 +1203,13 @@ class LmdbEvaluationStatistics
 						localBoundComponentMask));
 	}
 
+	boolean recordsFilterOutcomes() {
+		return filterSelectivityStats != null || learnedFilterSelectivity != null;
+	}
+
 	@Override
 	public void recordFilterOutcome(Filter filter, long passedCount, long filteredCount) {
-		if ((filterSelectivityStats == null && learnedFilterSelectivity == null) || filter == null
+		if (!recordsFilterOutcomes() || filter == null
 				|| filter.getCondition() == null || (passedCount <= 0L && filteredCount <= 0L)) {
 			return;
 		}

@@ -27,6 +27,7 @@ Each row below compares variants within the same experiment. Elapsed times are m
 | Literal datatype histogram, let BIND take ownership of a fresh row delivered by a stock term-kind filter | 0.947 → 0.918 s | 2.236 → 1.882 GB |
 | Literal datatype histogram, count encoded datatype tags in an ordered statement scan | 982 → 297 ms | 1.882 GB → 197 KB |
 | Same histogram, add batched cancellation and replay checks to the counted scan | 299 → 309 ms | 197 → 197 KB |
+| Class linkage, join both edge endpoints against a shared membership table | 7.676 → 2.082 s | 13.868 GB → 88.37 MB |
 
 In every fork the compact iterator produced 21,600,000 rows and the same lexical checksum (4,195,924,284,927,206,724). Elapsed time improved in all three pairs, by 2.9% to 8.0%. Median query-thread CPU fell from 20.864 s to 19.126 s. Median GC time rose from 153 ms to 243 ms and the sum of per-pool peaks rose from 3.725 GB to 3.833 GB. The latter can include peaks at different times. See `logs/full-iterator-terms` under the campaign directory for the per-fork logs. A separate recording of ten 10,000-award term reads sampled zero linked-map entries allocated by result expansion. Canonical binding creation and OPTIONAL replay accounted for 42.7% and 36.2% of sampled allocation, respectively.
 
@@ -68,6 +69,8 @@ The buyer SUM allocated 38.557 MB before and 34.174 MB after. Its paired time di
 - [ ] Verify cumulative results and performance controls.
 
 ## Observations and decisions
+
+For a grouped join on both ends of an edge, build the one shared membership relation once and consume counted edge runs. The final implementation used two ordinary index cursors and charged 82,480,688 bytes to the query's 96 MiB budget. Overlapping operators in the same evaluation share that budget, and separate evaluations retain their own limits. A shortage before or during the build falls back before yielding a partial group. The compact table increases peak live heap on the corpus from about 18 to 104 MiB while it is in use. Sampled whole-heap peaks fell from about 2,469 to 108 MiB. The sparse control reduced elapsed time from 13.02 to 7.18 ms and increased allocation from 0.63 to 1.91 MB. On `ab3b699f81`, a final warmed pair took 7.685 and 1.838 s and returned the same 56 ordered RDF rows. Three live cancellation requests took 0.25–24.18 ms to stop and released every reservation. The eight-class focused run passed 123 tests. See `production-q8-matched`, `production-q8-ab3-corroboration`, `production-q8-ab3-active-cancel` and `final-ab3-q8-focus` under `/private/tmp/rdf4j-q8-linkage.EKzvMq`.
 
 The physical two-pattern GROUP could change when an enclosing custom algebra node received FILTER scope callbacks. The ordinary evaluator made nine calls during preparation and one during the first pull of the regression query. The indexed evaluator made eleven during preparation and none during that pull. The planner now stops at unrecognized ancestors and leaves this query to the ordinary evaluator. The normal catalog plans retain counted scans. The regression and the 32-test passing report are in `/private/tmp/rdf4j-q8-linkage.EKzvMq/q7-opaque-independent`.
 
