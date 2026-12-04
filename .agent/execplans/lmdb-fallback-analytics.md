@@ -34,6 +34,12 @@ The predicate selectivity query grouped by predicate and computed the statement 
 
 The datatype query reads only the object through its literal filter and datatype assignment. The in-degree query also needs the subject for COUNT. Both returned every original ordered, typed row in three matched pairs of JVMs. The datatype query used 2.415 s of query-thread CPU before and 1.764 s after field selection. The in-degree query used 7.817 s and 7.396 s respectively. A control consuming all three fields allocated 5.300 GB in both variants. Its paired elapsed-time differences ranged from −5.1% to +8.8%. Both arms contained the independently verified correction to STRLANGDIR with a constant lexical form and varying language or direction. The fork logs are in `runs/matched-q5-corrected-scalar` and `runs/matched-q9-full-row-corrected-scalar` under `/private/tmp/rdf4j-group-member-demand.8xFHhY`.
 
+### Combined branch controls
+
+Four balanced JVM pairs compared the original `fcef900358` and the integrated `2bafbc956c` on 25,000 awards. Each workload had four seconds of warm-up and four seconds of measurement per fork. All result fingerprints matched. Reading all 2,700,000 procurement rows took 2.002 s before and 1.550 s after when counting rows. Reading all projected terms took 3.090 s and 2.589 s. The full term read allocated 6.583 GB and 3.469 GB respectively. Every pair improved on both workloads.
+
+The buyer SUM allocated 38.557 MB before and 34.174 MB after. Its paired time differences ranged from −15.8% to +3.8%, with a median of −0.8%. The earlier 10.9% slowdown did not recur. The buyer COUNT control allocated 24.623 MB and 24.624 MB. Its paired time differences ranged from −27.4% to +3.9%, with a median of +3.5%. These controls support an allocation improvement for SUM. Timing remains inconclusive for both small grouped reports. JAR origins and every fork are in `logs/integrated-2bafbc956c-controls` under `/private/tmp/rdf4j-lmdb-campaign.R5GvGz`.
+
 ## Progress
 
 - [x] 2026-12-03 21:15 UTC — Verify route, cardinality, and profiles.
