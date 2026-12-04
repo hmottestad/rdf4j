@@ -15,7 +15,8 @@ The starting points are `LmdbNativeAggregatePlanner`, `NativeGroupStep` and `Nat
 - [x] Validate and migrate aligned DISTINCT counts.
 - [x] Verify pricing of covering adjacency metadata.
 - [ ] in_progress — Profile class linkage and sparse controls.
-- [ ] Evaluate counted joins and domain difference.
+- [x] Evaluate counted joins and domain difference.
+- [ ] Retire covered ordinary analytical routes.
 - [ ] Verify combined native and ordinary suites.
 
 ## Milestones and acceptance
@@ -58,3 +59,7 @@ The ordinary evaluator no longer opens two B-tree cursors for aligned DISTINCT. 
 With adjacency fully serving on TRAIN, Q11 regressed from 4.398 ms for adjacency metadata to 61.188 ms for aligned B-tree runs. Both returned the same nine typed rows. The adjacency producer priced its 37 header lookups and zero scanned rows, but the GROUP chooser overrode that with a generic scan estimate. Verify competitive selection with a serving snapshot as well as one without the metadata.
 
 The chooser now uses the producer's complete quote when a serving adjacency aggregate proves zero scanned and decoded rows. Root walks and incomplete sources retain their scan estimates. The original build failed both the exact quote check on a small input and the automatic choice on a larger input. All 451 focused cases passed after repair. Both warmed executions on the 643,297-quad TRAIN store opened adjacency metadata and returned the same nine typed rows, measuring 5.351 ms versus 4.928 ms on the original branch. See `/private/tmp/rdf4j-native-adjacency-pricing.ooJLC2/choice-green/evidence.txt` and `/private/tmp/rdf4j-native-analytics-b6.i9tTer/q11-pricing-ready-reverse`.
+
+The negative companion to catalog Q10 counts subjects with no match in the object domain. Normal native evaluation now compares two ascending distinct-ID streams on the same snapshot. It advances the witness stream only as needed and seeks across large gaps. It reuses the optimizer's predicate estimates so offering the candidate does not resample a range. The full query counted 725,681 unmatched subjects out of 3,090,531. Elapsed time fell from 1.997 s to 0.486 s, thread CPU from 1.996 s to 0.486 s and allocation from 934.75 MB to 3.24 MB. The one-subject control retained the existing probe and measured 3.377 ms versus 3.364 ms, with an additional 15 KB allocated. The 100 focused tests passed. Full-corpus raw and scoped cancellation returned in under 0.5 ms, with budget released and correct subsequent results. See `/private/tmp/rdf4j-native-q10-difference.wjBnnY/Result.md` and `full-reviewed-abba` alongside it.
+
+The split-key prototype joined train services and track sections on their shared operational point. The independent oracle and both executors produced 116,764 typed groups from 116,768 joined occurrences. With the default memory budget, the prototype needed a spill-capable replay. Forcing its final version reduced median elapsed time from 238.1 ms to 210.0 ms and increased allocations from 251.0 MB to 262.1 MB. Both implementations spilled the same 3.85 MB. The normal native chooser still selected the compiled aggregate. The snapshot lacks the joint statistics needed to distinguish this workload reliably from unfavorable joins. Preserve the existing ordinary route and defer native integration. The verified prototype and provenance are in `/private/tmp/rdf4j-native-analytics-b6.i9tTer/split-key-c6a/spill-sealed/`; see `/private/tmp/rdf4j-native-analytics-b6.i9tTer/SplitKeyEvidence.md` and `split-key-spill-unforced/result.json` alongside it.
