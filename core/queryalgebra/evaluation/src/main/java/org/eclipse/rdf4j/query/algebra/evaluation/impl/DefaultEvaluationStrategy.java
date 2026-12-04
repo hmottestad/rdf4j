@@ -1309,8 +1309,9 @@ public class DefaultEvaluationStrategy implements EvaluationStrategy, FederatedS
 	protected QueryEvaluationStep prepare(Filter node, QueryEvaluationContext context) throws QueryEvaluationException {
 
 		boolean standardMembers = node.getClass() == Filter.class && canSelectGroupMemberFields(node, context);
+		boolean termKindPrefilter = standardMembers && supportsStatementTermKindPrefilter();
 		return FilterIterator.supply(node, DefaultEvaluationStrategy.this, context, evaluationStatistics,
-				standardMembers, standardMembers && supportsStatementTermKindPrefilter());
+				standardMembers, termKindPrefilter, termKindPrefilter && supportsUnexposedTermFilterRows());
 
 	}
 
@@ -1509,6 +1510,15 @@ public class DefaultEvaluationStrategy implements EvaluationStrategy, FederatedS
 	/** Opts in for sources and truth testing that keep the built-in RDF term-kind FILTER contract. */
 	@InternalUseOnly
 	protected boolean supportsStatementTermKindPrefilter() {
+		return false;
+	}
+
+	/**
+	 * Certifies that built-in term-kind FILTER preparation and truth testing never expose or retain an accepted input
+	 * binding set, including in custom evaluation or instrumentation callbacks.
+	 */
+	@InternalUseOnly
+	protected boolean supportsUnexposedTermFilterRows() {
 		return false;
 	}
 

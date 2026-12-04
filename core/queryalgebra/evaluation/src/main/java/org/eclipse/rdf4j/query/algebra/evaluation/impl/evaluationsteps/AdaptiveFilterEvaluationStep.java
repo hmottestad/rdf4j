@@ -1629,6 +1629,11 @@ public final class AdaptiveFilterEvaluationStep implements QueryEvaluationStep, 
 		}
 
 		@Override
+		public QueryEvaluationContext freshBindingSetFactory() {
+			return delegate.freshBindingSetFactory();
+		}
+
+		@Override
 		public boolean hasTransparentBinding(String name) {
 			return delegate.hasTransparentBinding(name);
 		}

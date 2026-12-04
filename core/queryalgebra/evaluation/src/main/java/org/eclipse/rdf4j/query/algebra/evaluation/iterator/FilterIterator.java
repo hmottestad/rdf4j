@@ -104,6 +104,15 @@ public class FilterIterator extends FilterIteration<BindingSet> implements Index
 	public static QueryEvaluationStep supply(Filter filter, EvaluationStrategy strategy,
 			QueryEvaluationContext context, EvaluationStatistics evaluationStatistics,
 			boolean selectGroupMemberFields, boolean allowTermKindPrefilter) {
+		return supply(filter, strategy, context, evaluationStatistics, selectGroupMemberFields, allowTermKindPrefilter,
+				false);
+	}
+
+	/** The ownership option requires that preparation and truth testing never expose a surviving input row. */
+	@InternalUseOnly
+	public static QueryEvaluationStep supply(Filter filter, EvaluationStrategy strategy,
+			QueryEvaluationContext context, EvaluationStatistics evaluationStatistics,
+			boolean selectGroupMemberFields, boolean allowTermKindPrefilter, boolean unexposedTermRows) {
 		QueryEvaluationStep fusedAssignmentJoin = supplyFilteredBindingSetAssignmentJoin(filter, strategy, context,
 				evaluationStatistics);
 		if (fusedAssignmentJoin != null) {
@@ -147,10 +156,16 @@ public class FilterIterator extends FilterIteration<BindingSet> implements Index
 			}
 			return input -> {
 				var opened = source.apply(ScopedUnionInput.argument(filter, input));
-				return new FilterIterator(filter, opened.rows(), ves, strategy,
-						ScopedUnionInput.filterInput(filter, condition, input, retain), evaluationStatistics,
-						allocation,
-						opened.filter());
+				var scopedRetain = ScopedUnionInput.filterInput(filter, condition, input, retain);
+				var factory = !unexposedTermRows || opened.filter() == null ? null
+						: StatementPatternQueryEvaluationStep.freshBindingSetFactory(opened.rows());
+				if (factory != null) {
+					// The certified stock term test reads the row and does not expose it to a callback.
+					return new OwnedFilterIterator(filter, opened.rows(), ves, strategy, scopedRetain,
+							evaluationStatistics, allocation, opened.filter(), factory);
+				}
+				return new FilterIterator(filter, opened.rows(), ves, strategy, scopedRetain, evaluationStatistics,
+						allocation, opened.filter());
 			};
 		}, bindingReads);
 		var restriction = effects.isEmpty() && RestrictionCompiler.enabled(strategy, context)
@@ -450,6 +465,24 @@ public class FilterIterator extends FilterIteration<BindingSet> implements Index
 		// settings of scopeBindingNames, rather than skipping the limiting of bindings.
 		this.retain = retain;
 
+	}
+
+	/** The certified filter delivered its input without sharing it with another observer. */
+	@InternalUseOnly
+	public static QueryEvaluationContext freshBindingSetFactory(CloseableIteration<BindingSet> rows) {
+		return rows instanceof OwnedFilterIterator owned ? owned.factory : null;
+	}
+
+	private static final class OwnedFilterIterator extends FilterIterator {
+		private final QueryEvaluationContext factory;
+
+		private OwnedFilterIterator(Filter filter, CloseableIteration<BindingSet> rows,
+				QueryValueEvaluationStep condition,
+				EvaluationStrategy strategy, Function<BindingSet, BindingSet> retain, EvaluationStatistics statistics,
+				BlankNodeAllocationScope allocation, TermKindFilter prefiltered, QueryEvaluationContext factory) {
+			super(filter, rows, condition, strategy, retain, statistics, allocation, prefiltered);
+			this.factory = factory;
+		}
 	}
 
 	/** Prepares the same condition-visible binding projection for a proven alternate filter placement. */

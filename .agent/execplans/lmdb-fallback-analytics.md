@@ -24,6 +24,7 @@ Each row below compares variants within the same experiment. Elapsed times are m
 | Literal datatype histogram, reject mismatching IDs before creating statements and bindings | 1.745 → 0.946 s | 4.673 → 2.236 GB |
 | High in-degree objects, compare the counted object run with HAVING before retaining the group | 6.164 → 0.358 s | 6.062 GB → 4.43 MB |
 | Class–predicate usage, multiply matching counts from two ordinary index scans | 3.768 → 1.116 s | 9.290 GB → 6.02 MB |
+| Literal datatype histogram, let BIND take ownership of a fresh row delivered by a stock term-kind filter | 0.947 → 0.918 s | 2.236 → 1.882 GB |
 
 In every fork the compact iterator produced 21,600,000 rows and the same lexical checksum (4,195,924,284,927,206,724). Elapsed time improved in all three pairs, by 2.9% to 8.0%. Median query-thread CPU fell from 20.864 s to 19.126 s. Median GC time rose from 153 ms to 243 ms and the sum of per-pool peaks rose from 3.725 GB to 3.833 GB. The latter can include peaks at different times. See `logs/full-iterator-terms` under the campaign directory for the per-fork logs. A separate recording of ten 10,000-award term reads sampled zero linked-map entries allocated by result expansion. Canonical binding creation and OPTIONAL replay accounted for 42.7% and 36.2% of sampled allocation, respectively.
 
@@ -63,6 +64,8 @@ The buyer SUM allocated 38.557 MB before and 34.174 MB after. Its paired time di
 - [ ] Verify cumulative results and performance controls.
 
 ## Observations and decisions
+
+The datatype histogram copied every surviving input row for BIND. Its stock term-kind filter can hand off a fresh mutable row when the statement converter and BIND use the same row factory and the filter keeps no reference. All seven ordered results matched in three paired forks on `4fcdc1c2da`. Each pair ran faster, by 2.3% to 3.4%. The control that returned filtered rows directly allocated 13.3% less, with paired time differences of −2.6% to +5.5%. The broader candidate that also reused rows from an unfiltered scan slowed the direct projection by 8.9% across longer warmed pairs, so direct scans continue to copy. The retained path's direct projection control differed by +0.7% and allocated the same bytes. The measurements, retained-row regression and class-origin manifests are in `/private/tmp/rdf4j-owned-extension.rTyTBS`.
 
 The class–predicate usage report previously opened the right side of its join 3,057,507 times. Two ordinary scans now meet on the common variable and accumulate the multiplicities for each pair of group keys. Six warm measurements per variant matched 141 ordered RDF rows representing 11,470,579 logical matches. The sparse control improved from 6.963 to 4.819 ms, although repositioning the cursors increased allocation from 0.322 to 1.305 MB. The skewed and unfiltered controls also improved and preserved duplicate contributions from the explicit and inferred statement planes. With learning enabled, the new strategy recorded the complete original filter population of 11,470,579 passing and 3,057,507 rejected rows. The ordinary adaptive strategy recorded 533 passing and 363 rejected observations while using the original filter placement. Separate static instrumentation verified the full population. The settings, results, and callback diagnostics are in `/private/tmp/rdf4j-q7-ordinary.FK0EwL`.
 
