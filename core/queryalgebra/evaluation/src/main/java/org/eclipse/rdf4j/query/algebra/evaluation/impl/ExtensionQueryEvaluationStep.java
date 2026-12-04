@@ -16,6 +16,7 @@ import java.util.function.Consumer;
 import java.util.function.Function;
 import java.util.function.UnaryOperator;
 
+import org.eclipse.rdf4j.common.annotation.InternalUseOnly;
 import org.eclipse.rdf4j.common.iteration.CloseableIteration;
 import org.eclipse.rdf4j.query.BindingSet;
 import org.eclipse.rdf4j.query.BlankNodeEffects;
@@ -50,6 +51,11 @@ public final class ExtensionQueryEvaluationStep implements QueryEvaluationStep {
 				context, selectGroupMemberFields);
 		return new PreparedExtension(BlankNodeEffects.of(consumer), ExtensionIterator.knownBindingReads(consumer),
 				arg -> new ExtensionQueryEvaluationStep(arg, extension, consumer, context));
+	}
+
+	@InternalUseOnly
+	public static boolean isPreparedAssignmentsFactory(UnaryOperator<QueryEvaluationStep> factory) {
+		return factory instanceof PreparedExtension;
 	}
 
 	record PreparedExtension(BlankNodeEffects effects, Set<String> bindingReads,

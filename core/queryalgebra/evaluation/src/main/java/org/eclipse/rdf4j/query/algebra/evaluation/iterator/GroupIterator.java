@@ -30,6 +30,7 @@ import java.util.function.BiConsumer;
 import java.util.function.BiFunction;
 import java.util.function.Consumer;
 import java.util.function.Function;
+import java.util.function.ObjLongConsumer;
 import java.util.function.Predicate;
 import java.util.function.Supplier;
 import java.util.function.ToIntFunction;
@@ -128,6 +129,7 @@ public class GroupIterator extends AbstractCloseableIteratorIteration<BindingSet
 	private final Object solutionBoundary = new Object();
 
 	private final QueryEvaluationStep arguments;
+	private final CountedMembers countedMembers;
 
 	/** Prepared scalar steps shared only by iterators created from the same prepared Group step. */
 	private final Map<ValueExpr, Function<BindingSet, Value>> reusableAggregateArguments;
@@ -206,6 +208,14 @@ public class GroupIterator extends AbstractCloseableIteratorIteration<BindingSet
 			QueryEvaluationStep arguments,
 			Map<ValueExpr, Function<BindingSet, Value>> reusableAggregateArguments)
 			throws QueryEvaluationException {
+		this(strategy, group, parentBindings, iterationCacheSyncThreshold, context, vf, cf, arguments,
+				reusableAggregateArguments, null);
+	}
+
+	private GroupIterator(EvaluationStrategy strategy, Group group, BindingSet parentBindings,
+			long iterationCacheSyncThreshold, QueryEvaluationContext context, ValueFactory vf, CollectionFactory cf,
+			QueryEvaluationStep arguments, Map<ValueExpr, Function<BindingSet, Value>> reusableAggregateArguments,
+			CountedMembers countedMembers) {
 		this.strategy = strategy;
 		this.group = group;
 		this.parentBindings = parentBindings;
@@ -216,6 +226,29 @@ public class GroupIterator extends AbstractCloseableIteratorIteration<BindingSet
 		this.cf = cf;
 		this.arguments = arguments;
 		this.reusableAggregateArguments = reusableAggregateArguments;
+		this.countedMembers = countedMembers;
+	}
+
+	/** Supplies groups of equivalent COUNT inputs on the GROUP builder's thread. */
+	@InternalUseOnly
+	public interface CountedMembers extends CooperativeCancellation {
+		/**
+		 * Visits representatives and positive multiplicities, closing its resources before returning. Returning false
+		 * declines before visiting any member.
+		 */
+		boolean visit(ObjLongConsumer<BindingSet> consumer);
+	}
+
+	/**
+	 * Uses counted members when available, with the ordinary prepared members as the fallback. The caller certifies
+	 * that each supported COUNT and group key observes equivalent input bindings throughout each counted run.
+	 */
+	@InternalUseOnly
+	public static GroupIterator withCountedMembers(EvaluationStrategy strategy, Group group, BindingSet parentBindings,
+			QueryEvaluationContext context, QueryEvaluationStep arguments,
+			Map<ValueExpr, Function<BindingSet, Value>> reusableAggregateArguments, CountedMembers countedMembers) {
+		return new GroupIterator(strategy, group, parentBindings, 0, context, SimpleValueFactory.getInstance(),
+				new DefaultCollectionFactory(), arguments, reusableAggregateArguments, countedMembers);
 	}
 
 	/*---------*
@@ -225,11 +258,16 @@ public class GroupIterator extends AbstractCloseableIteratorIteration<BindingSet
 	@Override
 	public void handleClose() throws QueryEvaluationException {
 		try {
-			cf.close();
+			CooperativeCancellation.forward(countedMembers);
 		} finally {
-			var iter = argumentsIter;
-			if (iter != null)
-				iter.close();
+			try {
+				cf.close();
+			} finally {
+				var iter = argumentsIter;
+				if (iter != null) {
+					iter.close();
+				}
+			}
 		}
 	}
 
@@ -449,6 +487,12 @@ public class GroupIterator extends AbstractCloseableIteratorIteration<BindingSet
 		QueryExecutionContext.throwIfHeavyOperatorExecutionDisabled(OPERATOR_NAME);
 		QueryExecutionContext.markHeavy(OPERATOR_NAME);
 		QueryExecutionContext.checkpoint(OPERATOR_NAME + "_START");
+		if (countedMembers != null && !PreparedBlankNodeExecution.requiresSolutionOccurrences()) {
+			Collection<Entry> counted = buildCountedEntries(aggregates, keys);
+			if (counted != null) {
+				return counted;
+			}
+		}
 		// store the arguments' iterator so it can be closed while building entries
 		this.argumentsIter = selectedMembers.evaluate(parentBindings);
 		try (var iter = argumentsIter) {
@@ -470,21 +514,8 @@ public class GroupIterator extends AbstractCloseableIteratorIteration<BindingSet
 			var getValues = keys.getValues();
 			ToIntFunction<BindingSet> hashMaker = cf.hashOfBindingSetFuntion(getValues);
 			QueryExecutionContext.ReplayCheckpoint checkpoint = QueryExecutionContext.replayCheckpoint();
-			Consumer<BindingSet> addMember = row -> {
-				BindingSet keyInput = keys.groupKeyInput().apply(row);
-				BindingSetKey key = cf.createBindingSetKey(keyInput, getValues, hashMaker);
-				Entry entry = entries.get(key);
-				if (entry == null) {
-					List<AggregateCollector> collectors = makeCollectors(aggregates);
-					List<Predicate<?>> predicates = new ArrayList<>(aggregates.size());
-					for (AggregatePredicateCollectorSupplier<?, ?> aggregate : aggregates) {
-						predicates.add(aggregate.makePotentialDistinctTest.get());
-					}
-					entry = new Entry(keyInput, collectors, predicates);
-					entries.put(key, entry);
-				}
-				entry.addSolution(row, aggregates);
-			};
+			Consumer<BindingSet> addMember = row -> entryFor(row, keys, aggregates, entries, hashMaker)
+					.addSolution(row, aggregates);
 			if (PreparedBlankNodeExecution.requiresSolutionOccurrences()) {
 				var allocation = context.getBlankNodeAllocationScope();
 				var add = addMember;
@@ -516,6 +547,38 @@ public class GroupIterator extends AbstractCloseableIteratorIteration<BindingSet
 		} finally {
 			this.argumentsIter = null;
 		}
+	}
+
+	private Collection<Entry> buildCountedEntries(List<AggregatePredicateCollectorSupplier<?, ?>> aggregates,
+			GroupKeys keys) {
+		Map<BindingSetKey, Entry> entries = cf.createGroupByMap();
+		ToIntFunction<BindingSet> hashMaker = cf.hashOfBindingSetFuntion(keys.getValues());
+		if (!countedMembers.visit((row, occurrences) -> {
+			if (occurrences <= 0L) {
+				throw new QueryEvaluationException("A counted GROUP member must have positive multiplicity");
+			}
+			entryFor(row, keys, aggregates, entries, hashMaker).addCountedSolution(row, aggregates, occurrences);
+		})) {
+			return null;
+		}
+		return entries.isEmpty() ? emptySolutionSpecialCase(aggregates) : entries.values();
+	}
+
+	private Entry entryFor(BindingSet row, GroupKeys keys, List<AggregatePredicateCollectorSupplier<?, ?>> aggregates,
+			Map<BindingSetKey, Entry> entries, ToIntFunction<BindingSet> hashMaker) {
+		BindingSet keyInput = keys.groupKeyInput().apply(row);
+		BindingSetKey key = cf.createBindingSetKey(keyInput, keys.getValues(), hashMaker);
+		Entry entry = entries.get(key);
+		if (entry == null) {
+			List<AggregateCollector> collectors = makeCollectors(aggregates);
+			List<Predicate<?>> predicates = new ArrayList<>(aggregates.size());
+			for (AggregatePredicateCollectorSupplier<?, ?> aggregate : aggregates) {
+				predicates.add(aggregate.makePotentialDistinctTest.get());
+			}
+			entry = new Entry(keyInput, collectors, predicates);
+			entries.put(key, entry);
+		}
+		return entry;
 	}
 
 	private void recordGroupMetrics(long inputRows, Collection<Entry> entries, long aggregateEvalCount) {
@@ -576,6 +639,14 @@ public class GroupIterator extends AbstractCloseableIteratorIteration<BindingSet
 			}
 		}
 
+		void addCountedSolution(BindingSet bs, List<AggregatePredicateCollectorSupplier<?, ?>> operators,
+				long occurrences) {
+			size += occurrences;
+			for (int i = 0; i < operators.size(); i++) {
+				operators.get(i).operateCounted(bs, predicates.get(i), collectors.get(i), occurrences);
+			}
+		}
+
 		public BindingSet getPrototype() {
 			return prototype;
 		}
@@ -630,6 +701,11 @@ public class GroupIterator extends AbstractCloseableIteratorIteration<BindingSet
 			agg.processAggregate(bs, (Predicate<D>) predicate, (T) t);
 		}
 
+		private void operateCounted(BindingSet row, Predicate<?> predicate, AggregateCollector collector,
+				long occurrences) {
+			((CountProcessor<D>) agg).count(row, (Predicate<D>) predicate, (CountCollector) collector, occurrences);
+		}
+
 		private Value finish(AggregateCollector collector) {
 			return finalValue.apply(collector);
 		}
@@ -653,8 +729,8 @@ public class GroupIterator extends AbstractCloseableIteratorIteration<BindingSet
 						() -> new CountCollector(vf), ge.getName());
 			} else {
 				Function<BindingSet, Value> argument = precompileUnaryArg(operator);
-				CountAggregate agg = new CountAggregate(argument);
 				Supplier<Predicate<Value>> predicate = createDistinctSingleValueTest(operator);
+				CountAggregate agg = new CountAggregate(argument, predicate != ALWAYS_TRUE_VALUE_SUPPLIER);
 				return new AggregatePredicateCollectorSupplier<>(agg, predicate, () -> new CountCollector(vf),
 						ge.getName(), argument);
 			}
@@ -1203,23 +1279,36 @@ public class GroupIterator extends AbstractCloseableIteratorIteration<BindingSet
 		}
 	}
 
-	private static class CountAggregate extends AggregateFunction<CountCollector, Value> {
+	private interface CountProcessor<D> {
+		void count(BindingSet row, Predicate<D> inclusion, CountCollector collector, long occurrences);
+	}
 
-		public CountAggregate(Function<BindingSet, Value> f) {
+	private static class CountAggregate extends AggregateFunction<CountCollector, Value>
+			implements CountProcessor<Value> {
+		private final boolean distinct;
+
+		public CountAggregate(Function<BindingSet, Value> f, boolean distinct) {
 			super(f);
+			this.distinct = distinct;
 		}
 
 		@Override
 		public void processAggregate(BindingSet s, Predicate<Value> distinctValue, CountCollector agv)
 				throws QueryEvaluationException {
+			count(s, distinctValue, agv, 1L);
+		}
+
+		@Override
+		public void count(BindingSet s, Predicate<Value> distinctValue, CountCollector agv, long occurrences) {
 			Value value = evaluate(s);
 			if (value != null && distinctValue.test(value)) {
-				agv.value++;
+				agv.value += distinct ? 1L : occurrences;
 			}
 		}
 	}
 
-	private static class WildCardCountAggregate extends AggregateFunction<CountCollector, BindingSet> {
+	private static class WildCardCountAggregate extends AggregateFunction<CountCollector, BindingSet>
+			implements CountProcessor<BindingSet> {
 
 		public WildCardCountAggregate() {
 			super(null);
@@ -1228,9 +1317,14 @@ public class GroupIterator extends AbstractCloseableIteratorIteration<BindingSet
 		@Override
 		public void processAggregate(BindingSet s, Predicate<BindingSet> distinctValue, CountCollector agv)
 				throws QueryEvaluationException {
+			count(s, distinctValue, agv, 1L);
+		}
+
+		@Override
+		public void count(BindingSet s, Predicate<BindingSet> distinctValue, CountCollector agv, long occurrences) {
 			// wildcard count
 			if (distinctValue.test(s)) {
-				agv.value++;
+				agv.value += occurrences;
 			}
 		}
 	}
@@ -1496,6 +1590,7 @@ public class GroupIterator extends AbstractCloseableIteratorIteration<BindingSet
 		}
 		cancellationRequested = true;
 		CooperativeCancellation.forward(argumentsIter);
+		CooperativeCancellation.forward(countedMembers);
 		return true;
 	}
 }

@@ -61,6 +61,7 @@ import org.eclipse.rdf4j.sail.lmdb.evaluation.LmdbGroupCountHistogram;
 import org.eclipse.rdf4j.sail.lmdb.evaluation.LmdbIndexedDistinct;
 import org.eclipse.rdf4j.sail.lmdb.evaluation.LmdbIndexedDistinctCount;
 import org.eclipse.rdf4j.sail.lmdb.evaluation.LmdbIndexedExistsCount;
+import org.eclipse.rdf4j.sail.lmdb.evaluation.LmdbWeightedGroup;
 
 /**
  * The standard evaluation strategy with LMDB index access and OPTIONAL replay. A {@code DISTINCT} can clear its
@@ -321,7 +322,16 @@ final class LmdbEvaluationStrategy extends DefaultEvaluationStrategy {
 		}
 		QueryEvaluationStep indexed = LmdbIndexedDistinctCount.prepare(node, context, tripleSource,
 				() -> super.prepare(node, context));
-		return indexed == null ? super.prepare(node, context) : indexed;
+		if (indexed != null) {
+			return indexed;
+		}
+		if (!isTrackResultSize() && !isTrackTime()) {
+			var countedInput = LmdbWeightedGroup.prepare(node, context, tripleSource);
+			if (countedInput != null) {
+				return prepareGroup(node, context, countedInput);
+			}
+		}
+		return super.prepare(node, context);
 	}
 
 	private QueryEvaluationStep preparePartitionedDistinct(Distinct node, QueryEvaluationContext context) {

@@ -29,6 +29,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicLong;
@@ -37,6 +38,7 @@ import java.util.concurrent.locks.ReentrantLock;
 import java.util.function.BiConsumer;
 import java.util.function.BiFunction;
 import java.util.function.Function;
+import java.util.function.ObjLongConsumer;
 import java.util.function.Predicate;
 import java.util.function.Supplier;
 
@@ -197,6 +199,78 @@ public class GroupIteratorTest {
 				new CloseableIteratorIteration<>(NONEMPTY_ASSIGNMENT.getBindingSets().iterator()))) {
 			assertThat(((Literal) groups.next().getValue("count")).intValue()).isEqualTo(9);
 			assertThat(accesses.get()).isZero();
+		}
+	}
+
+	@Test
+	void countReadsTheDistinctPolicyOnce() {
+		var reads = new AtomicInteger();
+		Count count = new Count(Var.of("a")) {
+			@Override
+			public boolean isDistinct() {
+				return reads.incrementAndGet() == 1;
+			}
+		};
+		var member = new QueryBindingSet();
+		member.addBinding("a", VF.createLiteral("same"));
+		var group = new Group(new SingletonSet());
+		group.addGroupElement(new GroupElem("count", count));
+		try (var groups = GroupIterator.withMembers(EVALUATOR, group, EmptyBindingSet.getInstance(), CONTEXT,
+				new CloseableIteratorIteration<BindingSet>(List.of(member, member).iterator()))) {
+			assertThat(((Literal) groups.next().getValue("count")).longValue()).isEqualTo(1L);
+			assertThat(reads.get()).isEqualTo(1);
+		}
+	}
+
+	@Test
+	void closingCountedGroupClosesAnOpenFallbackWhenCancellationThrows() throws Exception {
+		var started = new CountDownLatch(1);
+		var closed = new CountDownLatch(1);
+		var permit = new ReentrantLock();
+		var failingCancellation = new IllegalStateException("counted source cancellation");
+		var counted = new GroupIterator.CountedMembers() {
+			@Override
+			public boolean visit(ObjLongConsumer<BindingSet> consumer) {
+				return false;
+			}
+
+			@Override
+			public boolean requestCancellation() {
+				throw failingCancellation;
+			}
+		};
+		QueryEvaluationStep ordinary = ignored -> new LookAheadIteration<>() {
+			@Override
+			protected BindingSet getNextElement() {
+				started.countDown();
+				permit.lock();
+				try {
+					return null;
+				} finally {
+					permit.unlock();
+				}
+			}
+
+			@Override
+			protected void handleClose() {
+				closed.countDown();
+			}
+		};
+		var group = new Group(new EmptySet());
+		try (var worker = Executors.newSingleThreadExecutor();
+				var groups = GroupIterator.withCountedMembers(EVALUATOR, group, EmptyBindingSet.getInstance(),
+						CONTEXT, ordinary, null, counted)) {
+			permit.lock();
+			var result = worker.submit(groups::hasNext);
+			try {
+				assertThat(started.await(5, TimeUnit.SECONDS)).isTrue();
+				assertThatExceptionOfType(IllegalStateException.class).isThrownBy(groups::close)
+						.isSameAs(failingCancellation);
+				assertThat(closed.getCount()).isZero();
+			} finally {
+				permit.unlock();
+			}
+			result.get(5, TimeUnit.SECONDS);
 		}
 	}
 

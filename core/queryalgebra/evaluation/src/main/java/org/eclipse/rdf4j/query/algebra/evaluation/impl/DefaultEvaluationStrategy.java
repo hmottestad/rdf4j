@@ -1099,11 +1099,25 @@ public class DefaultEvaluationStrategy implements EvaluationStrategy, FederatedS
 	}
 
 	protected QueryEvaluationStep prepare(Group node, QueryEvaluationContext context) throws QueryEvaluationException {
+		return prepareGroup(node, context, null);
+	}
+
+	/** Supplies an optional backend counted input while retaining the ordinary prepared GROUP and restriction paths. */
+	@InternalUseOnly
+	protected final QueryEvaluationStep prepareGroup(Group node, QueryEvaluationContext context,
+			BiFunction<QueryEvaluationStep, BindingSet, GroupIterator.CountedMembers> countedInput)
+			throws QueryEvaluationException {
 		PreparedBlankNodeExecution.delayedGroup(canReenterGroup(node));
 		QueryEvaluationStep arguments = precompile(node.getArg(), context);
 		Map<ValueExpr, Function<BindingSet, Value>> aggregateArguments = reusableAggregateArguments(node);
-		QueryEvaluationStep standard = bindings -> new GroupIterator(this, node, bindings, context, arguments,
+		QueryEvaluationStep ordinary = bindings -> new GroupIterator(this, node, bindings, context, arguments,
 				aggregateArguments);
+		QueryEvaluationStep standard = countedInput == null ? ordinary : bindings -> {
+			var counted = countedInput.apply(arguments, bindings);
+			return counted == null ? ordinary.evaluate(bindings)
+					: GroupIterator.withCountedMembers(this, node, bindings, context, arguments, aggregateArguments,
+							counted);
+		};
 		if (!RestrictionCompiler.enabled(this, context) || !RestrictionModifierRules.wholeGroups(node)) {
 			return standard;
 		}

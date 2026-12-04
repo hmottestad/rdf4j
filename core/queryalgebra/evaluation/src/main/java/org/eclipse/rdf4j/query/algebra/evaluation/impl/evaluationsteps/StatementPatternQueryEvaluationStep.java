@@ -668,6 +668,12 @@ public class StatementPatternQueryEvaluationStep implements QueryEvaluationStep,
 				&& projection.getProjectionContext() == null;
 	}
 
+	/** Certifies the actual ordinary statement member before an internal GROUP substitutes its source. */
+	static boolean canReplaceGroupMemberSource(TupleExpr owner, QueryEvaluationStep actual) {
+		return actual.getClass() == StatementPatternQueryEvaluationStep.class
+				&& ((StatementPatternQueryEvaluationStep) actual).canSelectFields(owner);
+	}
+
 	private boolean canSelectFields(TupleExpr input) {
 		return getClass() == StatementPatternQueryEvaluationStep.class && input == statementPatternForMetrics
 				&& order == null && !emptyGraph && context.canOmitUnusedStatementBindings()

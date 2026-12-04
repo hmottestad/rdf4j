@@ -20,10 +20,13 @@ import java.util.function.UnaryOperator;
 import org.eclipse.rdf4j.common.annotation.InternalUseOnly;
 import org.eclipse.rdf4j.common.iteration.CloseableIteration;
 import org.eclipse.rdf4j.query.BindingSet;
+import org.eclipse.rdf4j.query.algebra.Extension;
+import org.eclipse.rdf4j.query.algebra.StatementPattern;
 import org.eclipse.rdf4j.query.algebra.TupleExpr;
 import org.eclipse.rdf4j.query.algebra.UnaryTupleOperator;
 import org.eclipse.rdf4j.query.algebra.Union;
 import org.eclipse.rdf4j.query.algebra.evaluation.QueryEvaluationStep;
+import org.eclipse.rdf4j.query.algebra.evaluation.impl.ExtensionQueryEvaluationStep;
 import org.eclipse.rdf4j.query.algebra.evaluation.impl.restrictions.PreparedRestrictionPlan;
 import org.eclipse.rdf4j.query.algebra.evaluation.impl.restrictions.RestrictionCompiler;
 import org.eclipse.rdf4j.query.algebra.evaluation.impl.restrictions.RestrictionCompiler.AttachableStep;
@@ -38,16 +41,18 @@ public final class RebindableQueryEvaluationStep implements AttachableStep {
 	private final QueryEvaluationStep left;
 	private final QueryEvaluationStep right;
 	private final Set<String> memberBindingReads;
+	private final boolean replacesExtensionSource;
 	private final BiFunction<QueryEvaluationStep, QueryEvaluationStep, QueryEvaluationStep> rebind;
 
 	private RebindableQueryEvaluationStep(TupleExpr owner, QueryEvaluationStep step, QueryEvaluationStep left,
-			QueryEvaluationStep right, Set<String> memberBindingReads,
+			QueryEvaluationStep right, Set<String> memberBindingReads, boolean replacesExtensionSource,
 			BiFunction<QueryEvaluationStep, QueryEvaluationStep, QueryEvaluationStep> rebind) {
 		this.owner = owner;
 		this.step = step;
 		this.left = left;
 		this.right = right;
 		this.memberBindingReads = memberBindingReads;
+		this.replacesExtensionSource = replacesExtensionSource;
 		this.rebind = rebind;
 	}
 
@@ -61,11 +66,13 @@ public final class RebindableQueryEvaluationStep implements AttachableStep {
 	public static QueryEvaluationStep unary(TupleExpr owner, QueryEvaluationStep arg,
 			UnaryOperator<QueryEvaluationStep> wrapper, Set<String> memberBindingReads) {
 		return new RebindableQueryEvaluationStep(owner, wrapper.apply(arg), arg, null, memberBindingReads,
+				ExtensionQueryEvaluationStep.isPreparedAssignmentsFactory(wrapper),
 				(left, right) -> wrapper.apply(left));
 	}
 
 	public static QueryEvaluationStep union(Union owner, QueryEvaluationStep left, QueryEvaluationStep right) {
 		return new RebindableQueryEvaluationStep(owner, new UnionQueryEvaluationStep(left, right), left, right, null,
+				false,
 				UnionQueryEvaluationStep::new);
 	}
 
@@ -117,10 +124,30 @@ public final class RebindableQueryEvaluationStep implements AttachableStep {
 		return rebind.apply(argument, QueryEvaluationStep.EMPTY);
 	}
 
+	/**
+	 * Reuses one-for-one stock GROUP extensions with a different source of the same members. Only the actual ordinary
+	 * prepared chain qualifies. Decorated, restricted and custom steps retain their original source.
+	 */
+	@InternalUseOnly
+	public static UnaryOperator<QueryEvaluationStep> prepareGroupExtensionChain(TupleExpr owner,
+			QueryEvaluationStep step) {
+		if (owner.getClass() == StatementPattern.class) {
+			return StatementPatternQueryEvaluationStep.canReplaceGroupMemberSource(owner, step)
+					? UnaryOperator.identity()
+					: null;
+		}
+		if (owner.getClass() != Extension.class || !(step instanceof RebindableQueryEvaluationStep unary)
+				|| unary.owner != owner || !unary.replacesExtensionSource) {
+			return null;
+		}
+		var child = prepareGroupExtensionChain(((Extension) owner).getArg(), unary.left);
+		return child == null ? null : source -> unary.withArgument(child.apply(source));
+	}
+
 	@Override
 	public QueryEvaluationStep attachRestriction(PreparedRestrictionPlan plan) {
 		return new RebindableQueryEvaluationStep(owner, RestrictionCompiler.attach(step, plan), left, right,
-				memberBindingReads, rebind);
+				memberBindingReads, false, rebind);
 	}
 
 	@Override
@@ -131,7 +158,7 @@ public final class RebindableQueryEvaluationStep implements AttachableStep {
 	QueryEvaluationStep decorate(Function<QueryEvaluationStep, QueryEvaluationStep> decorator) {
 		// An arbitrary decorator can observe members beyond those read by the original operator.
 		return new RebindableQueryEvaluationStep(owner, RestrictionCompiler.decorate(step, decorator), left, right,
-				null, (a, b) -> decorator.apply(rebind.apply(a, b)));
+				null, false, (a, b) -> decorator.apply(rebind.apply(a, b)));
 	}
 
 	@Override
