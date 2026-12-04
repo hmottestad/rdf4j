@@ -50,8 +50,8 @@ import org.eclipse.rdf4j.sail.lmdb.evaluation.codegen.KernelRuntime;
 /** Counts pattern rows or distinct values from ordered prefix runs without materializing their members. */
 @InternalUseOnly
 public final class LmdbIndexedDistinctCount {
-	private static final String OPERATOR_NAME = "GROUP_BY";
-	private static final int BUILD_CHECKPOINT_INTERVAL = 1024;
+	static final String OPERATOR_NAME = "GROUP_BY";
+	static final int BUILD_CHECKPOINT_INTERVAL = 1024;
 
 	private LmdbIndexedDistinctCount() {
 	}
@@ -193,10 +193,13 @@ public final class LmdbIndexedDistinctCount {
 	private static QueryEvaluationStep onEmptyInput(CountPlan plan, QueryEvaluationStep ordinary,
 			QueryEvaluationStep indexed) {
 		// Like ordinary GROUP evaluation, open the input only when the first result is requested.
-		return bindings -> plan.pattern().accepts(bindings)
-				&& GraphFrameBindings.from(bindings) == GraphFrameBindings.EMPTY
-						? new QueryEvaluationStep.DelayedEvaluationIteration(indexed, bindings)
-						: ordinary.evaluate(bindings);
+		return bindings -> acceptsEmptyGroupInput(plan.pattern(), bindings)
+				? new QueryEvaluationStep.DelayedEvaluationIteration(indexed, bindings)
+				: ordinary.evaluate(bindings);
+	}
+
+	static boolean acceptsEmptyGroupInput(LmdbSinglePatternPrefix pattern, BindingSet bindings) {
+		return pattern.accepts(bindings) && GraphFrameBindings.from(bindings) == GraphFrameBindings.EMPTY;
 	}
 
 	record CountPlan(LmdbSinglePatternPrefix pattern, LmdbSinglePatternPrefix.Scan scan,
