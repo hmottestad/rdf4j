@@ -250,6 +250,9 @@ class LmdbStatementIterator extends AbstractCloseableIteration<Statement>
 					sameTermFields = 0;
 				} else {
 					while (!holdsSameTerm(quad, sameTermFields)) {
+						if (!canContinueRejectedRun()) {
+							return null;
+						}
 						sameTermSkippedRows++;
 						quad = recordIt.next();
 						if (quad == null) {
@@ -309,6 +312,16 @@ class LmdbStatementIterator extends AbstractCloseableIteration<Statement>
 		} catch (IOException e) {
 			throw causeIOException(e);
 		}
+	}
+
+	/** A skipped statement must not bypass the checks performed between ordinary pulls. */
+	private boolean canContinueRejectedRun() throws IOException {
+		checkCancellation();
+		if (isClosed()) {
+			return false;
+		}
+		readSnapshot.ensureValid();
+		return true;
 	}
 
 	/**
