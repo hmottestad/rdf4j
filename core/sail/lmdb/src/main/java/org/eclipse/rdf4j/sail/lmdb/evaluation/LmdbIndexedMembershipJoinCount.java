@@ -53,9 +53,11 @@ import org.eclipse.rdf4j.query.algebra.evaluation.impl.QueryEvaluationContext;
 import org.eclipse.rdf4j.query.algebra.evaluation.impl.evaluationsteps.ScopedUnionInput;
 import org.eclipse.rdf4j.query.algebra.evaluation.iterator.GroupIterator;
 import org.eclipse.rdf4j.sail.lmdb.LmdbPrefixRunCursor;
+import org.eclipse.rdf4j.sail.lmdb.LmdbPrefixRunPlan;
 import org.eclipse.rdf4j.sail.lmdb.LmdbQueryMemoryManager;
 import org.eclipse.rdf4j.sail.lmdb.ValueStore;
 import org.eclipse.rdf4j.sail.lmdb.evaluation.codegen.KernelQueryCancelledException;
+import org.eclipse.rdf4j.sail.lmdb.evaluation.codegen.KernelRuntime;
 
 /** Counts a three-statement join of an edge relation with the same membership relation at both ends. */
 @InternalUseOnly
@@ -121,7 +123,7 @@ public final class LmdbIndexedMembershipJoinCount {
 			return null;
 		}
 		long excluded = relations.excluded() == null ? UNKNOWN_ID : edgeScan.source().idOf(relations.excluded());
-		var plan = new Plan(types, typeScan, edgeScan, excluded);
+		var plan = new Plan(types, new CountedScans(CountedScan.from(typeScan), CountedScan.from(edgeScan), excluded));
 		var output = new Output(context, context.setBinding(relations.left().getObjectVar().getName()),
 				context.setBinding(relations.right().getObjectVar().getName()));
 		return (ordinary, bindings) -> plan.accepts(bindings)
@@ -247,8 +249,7 @@ public final class LmdbIndexedMembershipJoinCount {
 	private record Relations(StatementPattern left, StatementPattern right, StatementPattern edges, IRI excluded) {
 	}
 
-	private record Plan(LmdbSinglePatternPrefix pattern, LmdbSinglePatternPrefix.Scan types,
-			LmdbSinglePatternPrefix.Scan edges, long excluded) {
+	private record Plan(LmdbSinglePatternPrefix pattern, CountedScans scans) {
 		private boolean accepts(BindingSet bindings) {
 			return LmdbIndexedDistinctCount.stockInvocationBindings(bindings)
 					&& LmdbIndexedDistinctCount.acceptsEmptyGroupInput(pattern, bindings)
@@ -258,10 +259,10 @@ public final class LmdbIndexedMembershipJoinCount {
 
 	private record Output(QueryEvaluationContext context, BiConsumer<Value, MutableBindingSet> left,
 			BiConsumer<Value, MutableBindingSet> right) {
-		private BindingSet row(LmdbSinglePatternPrefix.Scan scan, long leftId, long rightId) {
+		private BindingSet row(NativeLmdbQuerySource source, long leftId, long rightId) {
 			MutableBindingSet row = context.createBindingSet();
-			left.accept(scan.value(leftId), row);
-			right.accept(scan.value(rightId), row);
+			left.accept(source.lazyValue(leftId), row);
+			right.accept(source.lazyValue(rightId), row);
 			return row;
 		}
 	}
@@ -274,21 +275,12 @@ public final class LmdbIndexedMembershipJoinCount {
 			if (!plan.accepts(bindings)) {
 				return false;
 			}
-			var checks = new ScanCheckpoints(cancellation);
-			var ledger = memory.get();
-			try (var cellSpace = ledger.reserve(GroupCounts.bytes(INITIAL_CELL_CAPACITY), null)) {
-				checks.check();
-				if (cellSpace == null) {
-					return false;
-				}
-				var groups = new GroupCounts(cellSpace);
-				boolean complete = count(ledger, groups, checks);
-				checks.check();
-				if (!complete) {
-					return false;
-				}
-				groups.emit(plan.types(), output, consumer, checks);
-				return true;
+			var checks = new ScanCheckpoints(cancellation, null);
+			try {
+				return plan.scans()
+						.visit(memory.get(), checks, null,
+								(leftId, rightId, count) -> consumer.accept(
+										output.row(plan.scans().memberships().source(), leftId, rightId), count));
 			} catch (IOException e) {
 				throw new QueryEvaluationException(e);
 			} catch (KernelQueryCancelledException cancelled) {
@@ -299,13 +291,92 @@ public final class LmdbIndexedMembershipJoinCount {
 			}
 		}
 
-		private boolean count(LmdbQueryMemoryManager.QueryLedger ledger, GroupCounts groups, ScanCheckpoints checks)
+		@Override
+		public boolean requestCancellation() {
+			cancellation.requestCancellation();
+			return true;
+		}
+	}
+
+	@FunctionalInterface
+	interface CountedGroupConsumer {
+		void accept(long sourceType, long targetType, long count);
+	}
+
+	/** A counted run cursor on the exact source that prepared its prefix descriptor. */
+	record CountedScan(NativeLmdbQuerySource source, LmdbPrefixRunPlan plan, long subject, long predicate,
+			long object) {
+		static CountedScan from(LmdbSinglePatternPrefix.Scan scan) {
+			return new CountedScan(scan.source(), scan.plan(), scan.subject(), scan.predicate(), scan.object());
+		}
+
+		<T> T read(NativeLmdbQuerySource.CursorCancellation cancellation, RunReader<T> reader) throws IOException {
+			LmdbPrefixRunCursor cursor = source.prefixRuns(plan, subject, predicate, object, UNKNOWN_ID, true, null,
+					cancellation);
+			if (cursor == null) {
+				return null;
+			}
+			Throwable failure = null;
+			try {
+				return reader.read(cursor);
+			} catch (IOException | RuntimeException | Error problem) {
+				failure = problem;
+				throw problem;
+			} finally {
+				// A speculative deadline control cannot hold suppressed failures. Preserve an actual native
+				// cursor release failure so that it cannot become a clean refusal followed by a retry.
+				Throwable retained = KernelRuntime.closeResource(cursor, failure);
+				if (retained != failure) {
+					NativeContextClosingIteration.throwFailure(retained);
+				}
+			}
+		}
+	}
+
+	@FunctionalInterface
+	private interface RunReader<T> {
+		T read(LmdbPrefixRunCursor cursor) throws IOException;
+	}
+
+	static final class ScanWork {
+		long membershipStatements;
+		long membershipScanned;
+		long edgeScanned;
+		String membershipIndex;
+		String edgeIndex;
+	}
+
+	record CountedScans(CountedScan memberships, CountedScan edges, long excluded) {
+
+		boolean visit(LmdbQueryMemoryManager.QueryLedger ledger, NativeCancellationToken cancellation,
+				NativeLmdbQuerySource.CursorCancellation attempt, ScanWork work, CountedGroupConsumer groups)
 				throws IOException {
-			var cursorCancellation = NativeLmdbQuerySource.captureCursorCancellation(cancellation);
-			var membership = plan.types();
-			long rows = membership.source()
-					.count(UNKNOWN_ID, membership.predicate(), UNKNOWN_ID, UNKNOWN_ID,
-							cursorCancellation);
+			return visit(ledger, new ScanCheckpoints(cancellation, attempt), work, groups);
+		}
+
+		private boolean visit(LmdbQueryMemoryManager.QueryLedger ledger, ScanCheckpoints checks, ScanWork work,
+				CountedGroupConsumer consumer) throws IOException {
+			try (var cellSpace = ledger.reserve(GroupCounts.bytes(INITIAL_CELL_CAPACITY), null)) {
+				checks.check();
+				if (cellSpace == null) {
+					return false;
+				}
+				var groups = new GroupCounts(cellSpace);
+				boolean complete = count(ledger, groups, checks, work);
+				checks.check();
+				if (!complete) {
+					return false;
+				}
+				groups.emit(consumer, checks);
+				return true;
+			}
+		}
+
+		private boolean count(LmdbQueryMemoryManager.QueryLedger ledger, GroupCounts groups, ScanCheckpoints checks,
+				ScanWork work) throws IOException {
+			var cursorCancellation = checks.cursorCancellation();
+			long rows = memberships.source()
+					.count(UNKNOWN_ID, memberships.predicate(), UNKNOWN_ID, UNKNOWN_ID, cursorCancellation);
 			checks.check();
 			if (rows == 0L) {
 				return true;
@@ -318,33 +389,37 @@ public final class LmdbIndexedMembershipJoinCount {
 				if (tableSpace == null) {
 					return false;
 				}
-				Memberships table;
-				try (var types = membership.open(true, cursorCancellation)) {
-					if (types == null) {
-						return false;
-					}
-					table = new Memberships((int) rows, slots, tableSpace);
+				Memberships table = memberships.read(cursorCancellation, types -> {
+					var built = new Memberships((int) rows, slots, tableSpace);
 					while (checks.next(types)) {
-						if (!table.add(types.prefixValue(SUBJ_IDX), types.prefixValue(OBJ_IDX), types.runRowCount(),
+						if (!built.add(types.prefixValue(SUBJ_IDX), types.prefixValue(OBJ_IDX), types.runRowCount(),
 								checks)) {
-							return false;
+							return null;
 						}
 					}
-					if (!table.complete(rows)) {
-						return false;
+					if (!built.complete(rows)) {
+						return null;
 					}
+					if (work != null) {
+						work.membershipStatements = rows;
+						work.membershipScanned = types.getSourceRowsScannedActual();
+						work.membershipIndex = types.getIndexName();
+					}
+					return built;
+				});
+				if (table == null) {
+					return false;
 				}
 				checks.check();
-				try (var edges = plan.edges().open(true, cursorCancellation)) {
-					return edges != null && countEdges(edges, table, groups, plan.excluded(), checks);
-				}
+				return Boolean.TRUE.equals(edges.read(cursorCancellation, cursor -> {
+					boolean complete = countEdges(cursor, table, groups, excluded, checks);
+					if (complete && work != null) {
+						work.edgeScanned = cursor.getSourceRowsScannedActual();
+						work.edgeIndex = cursor.getIndexName();
+					}
+					return complete;
+				}));
 			}
-		}
-
-		@Override
-		public boolean requestCancellation() {
-			cancellation.requestCancellation();
-			return true;
 		}
 	}
 
@@ -396,10 +471,18 @@ public final class LmdbIndexedMembershipJoinCount {
 	private static final class ScanCheckpoints {
 		private final NativeCancellationToken cancellation;
 		private final QueryExecutionContext.ReplayCheckpoint replay = QueryExecutionContext.replayCheckpoint();
+		private final NativeLmdbQuerySource.CursorCancellation attempt;
 		private int work;
+		private int polls;
 
-		private ScanCheckpoints(NativeCancellationToken cancellation) {
+		private ScanCheckpoints(NativeCancellationToken cancellation,
+				NativeLmdbQuerySource.CursorCancellation attempt) {
 			this.cancellation = cancellation;
+			this.attempt = attempt;
+		}
+
+		private NativeLmdbQuerySource.CursorCancellation cursorCancellation() {
+			return attempt == null ? NativeLmdbQuerySource.captureCursorCancellation(cancellation) : attempt;
 		}
 
 		private void check() {
@@ -407,6 +490,9 @@ public final class LmdbIndexedMembershipJoinCount {
 			replay.checkpoint();
 			QueryExecutionContext.throwIfHeavyOperatorExecutionDisabled(OPERATOR_NAME);
 			cancellation.check();
+			if (attempt != null && (++polls & (BUILD_CHECKPOINT_INTERVAL - 1)) == 0) {
+				attempt.checkpointProbeDeadline();
+			}
 		}
 
 		private void worked() {
@@ -667,15 +753,14 @@ public final class LmdbIndexedMembershipJoinCount {
 			counts[slot] = count;
 		}
 
-		private void emit(LmdbSinglePatternPrefix.Scan scan, Output output, ObjLongConsumer<BindingSet> consumer,
-				ScanCheckpoints checks) {
+		private void emit(CountedGroupConsumer consumer, ScanCheckpoints checks) {
 			for (int i = 0; i < counts.length; i++) {
 				if ((i & (BUILD_CHECKPOINT_INTERVAL - 1)) == 0) {
 					checks.check();
 				}
 				if (counts[i] != 0L) {
 					checks.worked();
-					consumer.accept(output.row(scan, left[i], right[i]), counts[i]);
+					consumer.accept(left[i], right[i], counts[i]);
 				}
 			}
 			checks.check();
