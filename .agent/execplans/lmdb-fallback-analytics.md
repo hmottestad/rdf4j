@@ -78,6 +78,8 @@ The buyer SUM allocated 38.557 MB before and 34.174 MB after. Its paired time di
 
 ## Progress
 
+The physical join and aggregation experiments are preserved on `GH-0000-lmdb-fallback-analytics`. Continue the same-plan overhead work independently on `GH-0000-lmdb-fallback-overhead`, rooted in the original evaluator. Compare its results directly against `fcef900358` using the same physical operators and access paths.
+
 - [x] 2026-12-03 21:15 UTC — Verify route, cardinality, and profiles.
 - [x] 2026-12-03 21:30 UTC — Check retained report rows against MemoryStore.
 - [x] Validate full-scale row production and histogram.
@@ -86,6 +88,8 @@ The buyer SUM allocated 38.557 MB before and 34.174 MB after. Its paired time di
 - [ ] Verify cumulative results and performance controls.
 
 ## Observations and decisions
+
+A per-result cache of immutable binding wrappers remains experimental. Sharing the wrapper when two rows held the same value object in the same slot reduced allocation from 27.691 to 20.218 GB while reading all 537,393,216 terms in the 200,000-award report. The same candidate increased allocation from 15.305 to 15.813 GB when the consumer only counted the 21.6 million rows. A 28-column projection with one unique bound value also used 4.9% more CPU in the median pair. A shorter, alternating count-only allocation recording did not reproduce the full-scale increase. The branch retains the earlier compact iterator. Matched samples, controls, lifetime tests, and the withheld patch are in `/private/tmp/rdf4j-procurement-079.nSpQZD`.
 
 For a grouped join on both ends of an edge, build the one shared membership relation once and consume counted edge runs. The final implementation used two ordinary index cursors and charged 82,480,688 bytes to the query's 96 MiB budget. Overlapping operators in the same evaluation share that budget, and separate evaluations retain their own limits. A shortage before or during the build falls back before yielding a partial group. The compact table increases peak live heap on the corpus from about 18 to 104 MiB while it is in use. Sampled whole-heap peaks fell from about 2,469 to 108 MiB. The sparse control reduced elapsed time from 13.02 to 7.18 ms and increased allocation from 0.63 to 1.91 MB. On `ab3b699f81`, a final warmed pair took 7.685 and 1.838 s and returned the same 56 ordered RDF rows. Three live cancellation requests took 0.25–24.18 ms to stop and released every reservation. The eight-class focused run passed 123 tests. See `production-q8-matched`, `production-q8-ab3-corroboration`, `production-q8-ab3-active-cancel` and `final-ab3-q8-focus` under `/private/tmp/rdf4j-q8-linkage.EKzvMq`.
 
