@@ -96,13 +96,19 @@ public final class FilterCondition {
 	}
 
 	public void close() {
+		close(0L);
+	}
+
+	/** Records source rejections from the original FILTER input population, before publishing learned selectivity. */
+	void close(long prefiltered) {
 		if (closed) {
 			return;
 		}
 		closed = true;
-		if (recordOutcomes && (recordedPassed > 0 || recordedFiltered > 0)) {
+		long filteredCount = recordedFiltered + prefiltered;
+		if (recordOutcomes && (recordedPassed > 0 || filteredCount > 0)) {
 			try {
-				statistics.recordFilterOutcome(filter, recordedPassed, recordedFiltered);
+				statistics.recordFilterOutcome(filter, recordedPassed, filteredCount);
 			} catch (RuntimeException feedbackFailure) {
 				// Estimation feedback must never break query evaluation.
 			}

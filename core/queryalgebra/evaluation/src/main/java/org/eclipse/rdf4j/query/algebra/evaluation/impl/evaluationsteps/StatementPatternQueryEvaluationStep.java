@@ -653,14 +653,91 @@ public class StatementPatternQueryEvaluationStep implements QueryEvaluationStep,
 		var projectedConverter = preservePreboundValues(makeConvertStatementConverter(context,
 				omitSubject ? null : normalizedSubjectVar, omitPredicate ? null : normalizedPredicateVar,
 				omitObject ? null : normalizedObjectVar, normalizedContextVar));
-		var demand = new StatementFieldSelection.Demand(omitted);
+		return new EmptyInputScan(new StatementFieldSelection.Demand(omitted), projectedConverter);
+	}
+
+	private final class EmptyInputScan implements QueryEvaluationStep {
+		private final StatementFieldSelection.Demand demand;
+		private final BiConsumer<MutableBindingSet, Statement> converter;
+
+		EmptyInputScan(StatementFieldSelection.Demand demand, BiConsumer<MutableBindingSet, Statement> converter) {
+			this.demand = demand;
+			this.converter = converter;
+		}
+
+		@Override
+		public CloseableIteration<BindingSet> evaluate(BindingSet bindings) {
+			if (bindings != EmptyBindingSet.getInstance() || ScopedUnionInput.tracksClearedSiblingInputs()) {
+				return StatementPatternQueryEvaluationStep.this.evaluate(bindings);
+			}
+			var iteration = getIteration(demand, converter);
+			return iteration == null ? QueryEvaluationStep.EMPTY_ITERATION : iteration;
+		}
+
+		Function<BindingSet, TermKindRows> selectTermKind(TupleExpr input, String name,
+				StatementFieldSelection.TermKind kind) {
+			return StatementPatternQueryEvaluationStep.this.selectTermKind(input, name, kind, this, demand, converter);
+		}
+	}
+
+	/** The prepared FILTER still checks every row that survives the statement source. */
+	@InternalUseOnly
+	public record TermKindRows(CloseableIteration<BindingSet> rows, StatementFieldSelection.TermKindFilter filter) {
+	}
+
+	@InternalUseOnly
+	public static Function<BindingSet, TermKindRows> selectTermKind(QueryEvaluationStep step, TupleExpr input,
+			String name, StatementFieldSelection.TermKind kind) {
+		if (step.getClass() == StatementPatternQueryEvaluationStep.class) {
+			var statement = (StatementPatternQueryEvaluationStep) step;
+			return statement.selectTermKind(input, name, kind, step, null, null);
+		}
+		return step instanceof EmptyInputScan selected ? selected.selectTermKind(input, name, kind) : null;
+	}
+
+	private Function<BindingSet, TermKindRows> selectTermKind(TupleExpr input, String name,
+			StatementFieldSelection.TermKind kind, QueryEvaluationStep original,
+			StatementFieldSelection.Demand originalDemand,
+			BiConsumer<MutableBindingSet, Statement> converter) {
+		if (!canSelectFields(input) || !context.canOmitDiscardedBindingSetCreation()
+				|| !context.getSubstitutionBindingNames().isEmpty() || reportsLookupTelemetry()
+				|| statementPatternForMetrics.isExecutionSummaryEnabled()
+				|| statementPatternForMetrics.isVariableScopeChange()
+				|| statementPatternForMetrics.getClass() != StatementPattern.class
+				|| statementPattern.getScope() != Scope.DEFAULT_CONTEXTS || statementPattern.getContextVar() != null) {
+			return null;
+		}
+		// A repeated variable has an extra statement-level condition and must keep its original input population.
+		if (normalizedSubjectVar == null || normalizedPredicateVar == null || normalizedObjectVar == null) {
+			return null;
+		}
+		for (Var field : new Var[] { normalizedSubjectVar, normalizedPredicateVar, normalizedObjectVar }) {
+			if (field.getClass() != Var.class || field.hasApiInputOrigin()
+					|| !field.hasValue() && !field.isConstant() && !context.hasTransparentBinding(field.getName())) {
+				return null;
+			}
+		}
+		int field = binds(normalizedSubjectVar, name) ? StatementFieldSelection.SUBJECT
+				: binds(normalizedPredicateVar, name) ? StatementFieldSelection.PREDICATE
+						: binds(normalizedObjectVar, name) ? StatementFieldSelection.OBJECT : 0;
+		if (field == 0 || field == StatementFieldSelection.PREDICATE && kind == StatementFieldSelection.TermKind.IRI) {
+			return null;
+		}
+		var baseDemand = originalDemand == null ? privateScanDemand() : originalDemand;
+		int deferred = baseDemand == null ? 0 : baseDemand.deferredFields();
 		return bindings -> {
 			if (bindings != EmptyBindingSet.getInstance() || ScopedUnionInput.tracksClearedSiblingInputs()) {
-				return evaluate(bindings);
+				return new TermKindRows(original.evaluate(bindings), null);
 			}
-			var iteration = getIteration(demand, projectedConverter);
-			return iteration == null ? QueryEvaluationStep.EMPTY_ITERATION : iteration;
+			var filter = new StatementFieldSelection.TermKindFilter(field, kind);
+			var iteration = getIteration(new StatementFieldSelection.Demand(deferred, 0, filter), converter);
+			return new TermKindRows(iteration == null ? QueryEvaluationStep.EMPTY_ITERATION : iteration, filter);
 		};
+	}
+
+	private static boolean binds(Var field, String name) {
+		return !field.hasValue() && !field.isConstant() && !field.hasApiInputOrigin() && !field.isVariableScopeChange()
+				&& field.getGraphContextDepth() == 0 && name.equals(field.getName());
 	}
 
 	private boolean canSelectProjection(Projection projection) {

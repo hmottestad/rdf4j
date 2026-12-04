@@ -1308,8 +1308,9 @@ public class DefaultEvaluationStrategy implements EvaluationStrategy, FederatedS
 
 	protected QueryEvaluationStep prepare(Filter node, QueryEvaluationContext context) throws QueryEvaluationException {
 
+		boolean standardMembers = node.getClass() == Filter.class && canSelectGroupMemberFields(node, context);
 		return FilterIterator.supply(node, DefaultEvaluationStrategy.this, context, evaluationStatistics,
-				node.getClass() == Filter.class && canSelectGroupMemberFields(node, context));
+				standardMembers, standardMembers && supportsStatementTermKindPrefilter());
 
 	}
 
@@ -1503,6 +1504,12 @@ public class DefaultEvaluationStrategy implements EvaluationStrategy, FederatedS
 	@InternalUseOnly
 	protected boolean usesStandardGroupMemberCallbacks() {
 		return getClass() == DefaultEvaluationStrategy.class || getClass() == StrictEvaluationStrategy.class;
+	}
+
+	/** Opts in for sources and truth testing that keep the built-in RDF term-kind FILTER contract. */
+	@InternalUseOnly
+	protected boolean supportsStatementTermKindPrefilter() {
+		return false;
 	}
 
 	/**

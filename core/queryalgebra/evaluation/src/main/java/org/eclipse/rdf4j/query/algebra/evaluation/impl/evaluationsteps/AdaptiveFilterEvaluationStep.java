@@ -1624,6 +1624,11 @@ public final class AdaptiveFilterEvaluationStep implements QueryEvaluationStep, 
 		}
 
 		@Override
+		public boolean canOmitDiscardedBindingSetCreation() {
+			return delegate.canOmitDiscardedBindingSetCreation();
+		}
+
+		@Override
 		public boolean hasTransparentBinding(String name) {
 			return delegate.hasTransparentBinding(name);
 		}

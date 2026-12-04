@@ -26,18 +26,63 @@ public interface StatementFieldSelection {
 	int PREDICATE = 2;
 	int OBJECT = 4;
 
+	enum TermKind {
+		IRI,
+		BLANK_NODE,
+		LITERAL,
+		TRIPLE
+	}
+
+	/** One invocation's term-kind constraint and number of rows the source rejected on its behalf. */
+	final class TermKindFilter {
+		private final int field;
+		private final TermKind kind;
+		private long rejected;
+
+		TermKindFilter(int field, TermKind kind) {
+			this.field = field;
+			this.kind = kind;
+		}
+
+		public int field() {
+			return field;
+		}
+
+		public TermKind kind() {
+			return kind;
+		}
+
+		public void addRejected(long count) {
+			rejected += count;
+		}
+
+		public long rejected() {
+			return rejected;
+		}
+	}
+
 	/** A certificate held by the private statement binding converter. */
 	final class Demand {
 		private final int deferredFields;
 		private final int sameTermFields;
+		private final TermKindFilter termKindFilter;
 
 		Demand(int deferredFields) {
 			this(deferredFields, 0);
 		}
 
 		Demand(int deferredFields, int sameTermFields) {
+			this(deferredFields, sameTermFields, null);
+		}
+
+		Demand(int deferredFields, int sameTermFields, TermKindFilter termKindFilter) {
 			this.deferredFields = deferredFields;
 			this.sameTermFields = sameTermFields;
+			this.termKindFilter = termKindFilter;
+		}
+
+		public TermKindFilter termKindFilter() {
+			return termKindFilter;
 		}
 
 		public int deferredFields() {

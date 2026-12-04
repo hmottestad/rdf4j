@@ -199,6 +199,11 @@ public interface QueryEvaluationContext {
 		}
 
 		@Override
+		public boolean canOmitDiscardedBindingSetCreation() {
+			return getClass() == Minimal.class;
+		}
+
+		@Override
 		public boolean hasTransparentBinding(String name) {
 			return getClass() == Minimal.class;
 		}
@@ -333,6 +338,15 @@ public interface QueryEvaluationContext {
 	 */
 	@InternalUseOnly
 	default boolean canOmitUnusedStatementBindings() {
+		return false;
+	}
+
+	/**
+	 * Certifies that creation of a fresh binding set or a copy of a stock binding set may be omitted when the resulting
+	 * row is discarded. Callers separately certify any binding reads and writes they omit.
+	 */
+	@InternalUseOnly
+	default boolean canOmitDiscardedBindingSetCreation() {
 		return false;
 	}
 

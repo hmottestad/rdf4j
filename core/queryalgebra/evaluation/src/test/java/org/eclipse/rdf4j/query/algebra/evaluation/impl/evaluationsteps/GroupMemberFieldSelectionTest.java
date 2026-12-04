@@ -17,6 +17,7 @@ import java.util.ArrayList;
 import java.util.IdentityHashMap;
 import java.util.List;
 import java.util.Set;
+import java.util.concurrent.atomic.AtomicInteger;
 
 import org.eclipse.rdf4j.common.iteration.CloseableIteration;
 import org.eclipse.rdf4j.common.iteration.CloseableIteratorIteration;
@@ -32,6 +33,7 @@ import org.eclipse.rdf4j.model.base.CoreDatatype;
 import org.eclipse.rdf4j.model.impl.SimpleValueFactory;
 import org.eclipse.rdf4j.model.vocabulary.XSD;
 import org.eclipse.rdf4j.query.BindingSet;
+import org.eclipse.rdf4j.query.MutableBindingSet;
 import org.eclipse.rdf4j.query.algebra.Count;
 import org.eclipse.rdf4j.query.algebra.Datatype;
 import org.eclipse.rdf4j.query.algebra.Extension;
@@ -51,6 +53,7 @@ import org.eclipse.rdf4j.query.algebra.evaluation.QueryBindingSet;
 import org.eclipse.rdf4j.query.algebra.evaluation.QueryEvaluationStep;
 import org.eclipse.rdf4j.query.algebra.evaluation.QueryValueEvaluationStep;
 import org.eclipse.rdf4j.query.algebra.evaluation.TripleSource;
+import org.eclipse.rdf4j.query.algebra.evaluation.impl.ArrayBindingBasedQueryEvaluationContext;
 import org.eclipse.rdf4j.query.algebra.evaluation.impl.DefaultEvaluationStrategy;
 import org.eclipse.rdf4j.query.algebra.evaluation.impl.QueryEvaluationContext;
 import org.eclipse.rdf4j.query.algebra.evaluation.iterator.GroupIterator;
@@ -61,6 +64,39 @@ class GroupMemberFieldSelectionTest {
 
 	private static final ValueFactory VALUES = SimpleValueFactory.getInstance();
 	private static final IRI RESOURCE_OBJECT = VALUES.createIRI("urn:object");
+
+	@Test
+	void indexedContextOwnsFreshAndCopiedRowsOverACustomRowFactory() {
+		var fresh = new AtomicInteger();
+		var copies = new AtomicInteger();
+		var custom = new QueryEvaluationContext.Minimal(null) {
+			@Override
+			public MutableBindingSet createBindingSet() {
+				fresh.incrementAndGet();
+				return super.createBindingSet();
+			}
+
+			@Override
+			public MutableBindingSet createBindingSet(BindingSet bindings) {
+				copies.incrementAndGet();
+				return super.createBindingSet(bindings);
+			}
+		};
+		var stock = new QueryEvaluationContext.Minimal(null);
+		assertThat(stock.canOmitDiscardedBindingSetCreation()).isTrue();
+		assertThat(custom.canOmitDiscardedBindingSetCreation()).isFalse();
+		var indexed = new ArrayBindingBasedQueryEvaluationContext(custom, new String[] { "o" }, null);
+		assertThat(indexed.canOmitDiscardedBindingSetCreation()).isTrue();
+		var row = indexed.createBindingSet();
+		indexed.setBinding("o").accept(RESOURCE_OBJECT, row);
+		assertThat(indexed.createBindingSet(row).getValue("o")).isEqualTo(RESOURCE_OBJECT);
+		assertThat(fresh).hasValue(0);
+		assertThat(copies).hasValue(0);
+		custom.createBindingSet();
+		custom.createBindingSet(row);
+		assertThat(fresh).hasValue(1);
+		assertThat(copies).hasValue(1);
+	}
 
 	@Test
 	void datatypeGroupingReadsOnlyTheFilterAndAssignmentInput() {

@@ -157,6 +157,11 @@ final class ValueCapturingQueryEvaluationContext implements QueryEvaluationConte
 	}
 
 	@Override
+	public boolean canOmitDiscardedBindingSetCreation() {
+		return delegate.canOmitDiscardedBindingSetCreation();
+	}
+
+	@Override
 	public boolean hasTransparentBinding(String name) {
 		return delegate.hasTransparentBinding(name)
 				&& capturer instanceof OwnedValueCapturer owned && owned.preservesRdfTerms();

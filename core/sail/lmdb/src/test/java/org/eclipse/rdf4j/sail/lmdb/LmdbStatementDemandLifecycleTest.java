@@ -18,14 +18,16 @@ import java.io.File;
 import java.io.IOException;
 import java.util.function.IntConsumer;
 
+import org.eclipse.rdf4j.http.client.QueryExecutionContext;
 import org.eclipse.rdf4j.model.util.Values;
 import org.eclipse.rdf4j.query.QueryInterruptedException;
 import org.eclipse.rdf4j.query.algebra.evaluation.impl.evaluationsteps.LmdbStatementDemandFixtures;
 import org.eclipse.rdf4j.query.algebra.evaluation.impl.evaluationsteps.StatementFieldSelection;
 import org.eclipse.rdf4j.sail.SailException;
 import org.eclipse.rdf4j.sail.lmdb.config.LmdbStoreConfig;
-import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.EnumSource;
 
 class LmdbStatementDemandLifecycleTest {
 	private static final int BUFFERED_ROWS = 256;
@@ -33,10 +35,11 @@ class LmdbStatementDemandLifecycleTest {
 	@TempDir
 	File directory;
 
-	@Test
-	void stopsAtTheFirstNonForwardedCancellation() throws Exception {
+	@ParameterizedTest
+	@EnumSource(RowFilter.class)
+	void stopsAtTheFirstNonForwardedCancellation(RowFilter filter) throws Exception {
 		withPinnedCursor((cursor, records, snapshot) -> {
-			applyDemand(cursor);
+			cursor.deferStatementFields(filter.demand());
 			records.beforePull = pull -> {
 				if (pull == 1) {
 					assertThat(cursor.requestCancellation()).isTrue();
@@ -48,10 +51,11 @@ class LmdbStatementDemandLifecycleTest {
 		});
 	}
 
-	@Test
-	void reentrantCloseStopsWithoutAnotherPrefetch() throws Exception {
+	@ParameterizedTest
+	@EnumSource(RowFilter.class)
+	void reentrantCloseStopsWithoutAnotherPrefetch(RowFilter filter) throws Exception {
 		withPinnedCursor((cursor, records, snapshot) -> {
-			applyDemand(cursor);
+			cursor.deferStatementFields(filter.demand());
 			records.beforePull = pull -> {
 				if (pull == 1) {
 					cursor.close();
@@ -63,10 +67,11 @@ class LmdbStatementDemandLifecycleTest {
 		});
 	}
 
-	@Test
-	void invalidatedSnapshotDoesNotLookLikeAnEmptyResult() throws Exception {
+	@ParameterizedTest
+	@EnumSource(RowFilter.class)
+	void invalidatedSnapshotDoesNotLookLikeAnEmptyResult(RowFilter filter) throws Exception {
 		withPinnedCursor((cursor, records, snapshot) -> {
-			applyDemand(cursor);
+			cursor.deferStatementFields(filter.demand());
 			records.beforePull = pull -> {
 				if (pull == 1) {
 					snapshot.close();
@@ -78,10 +83,11 @@ class LmdbStatementDemandLifecycleTest {
 		});
 	}
 
-	@Test
-	void keepsTheDelegatesInterruptionFailure() throws Exception {
+	@ParameterizedTest
+	@EnumSource(RowFilter.class)
+	void keepsTheDelegatesInterruptionFailure(RowFilter filter) throws Exception {
 		withPinnedCursor((cursor, records, snapshot) -> {
-			applyDemand(cursor);
+			cursor.deferStatementFields(filter.demand());
 			var failure = new QueryInterruptedException("delegate interrupted");
 			records.beforePull = pull -> {
 				if (pull == 1) {
@@ -100,10 +106,11 @@ class LmdbStatementDemandLifecycleTest {
 		});
 	}
 
-	@Test
-	void retainsPendingReadAndSuppressedCloseFailure() throws Exception {
+	@ParameterizedTest
+	@EnumSource(RowFilter.class)
+	void retainsPendingReadAndSuppressedCloseFailure(RowFilter filter) throws Exception {
 		withPinnedCursor((cursor, records, snapshot) -> {
-			applyDemand(cursor);
+			cursor.deferStatementFields(filter.demand());
 			var readFailure = new SailException("Late read or replay failure");
 			var closeFailure = new IllegalStateException("Late close failure");
 			records.beforePull = pull -> {
@@ -118,22 +125,49 @@ class LmdbStatementDemandLifecycleTest {
 		});
 	}
 
-	@Test
-	void sameTermFilterRevokesAlreadyExposedBufferReadiness() throws Exception {
+	@ParameterizedTest
+	@EnumSource(RowFilter.class)
+	void filterRevokesAlreadyExposedBufferReadiness(RowFilter filter) throws Exception {
 		withPinnedCursor((cursor, records, snapshot) -> {
 			var ready = cursor.bufferedRowsSource();
 			assertThat(ready.getAsInt()).isEqualTo(BUFFERED_ROWS);
-			cursor.deferStatementFields(LmdbStatementDemandFixtures.sameTerm(StatementFieldSelection.SUBJECT
-					| StatementFieldSelection.OBJECT));
+			cursor.deferStatementFields(filter.demand());
 			assertThat(ready.getAsInt()).isZero();
 			assertThat(cursor.bufferedRowsSource()).isNull();
 			assertThat(records.pulls).isZero();
 		});
 	}
 
-	private static void applyDemand(LmdbStatementIterator cursor) {
-		cursor.deferStatementFields(LmdbStatementDemandFixtures.sameTerm(StatementFieldSelection.SUBJECT
-				| StatementFieldSelection.OBJECT));
+	@ParameterizedTest
+	@EnumSource(RowFilter.class)
+	void lateReplayFailureLeavesNoStatementOrExtraPull(RowFilter filter) throws Exception {
+		withPinnedCursor((cursor, records, snapshot) -> {
+			cursor.deferStatementFields(filter.demand());
+			var replay = new IllegalStateException("late replay checkpoint");
+			records.beforePull = pull -> {
+				if (pull == 2) {
+					QueryExecutionContext.checkpointReplaySafepoint();
+				}
+			};
+			try (var scope = QueryExecutionContext.activateReplaySafepoint(() -> {
+				throw replay;
+			})) {
+				assertThatThrownBy(cursor::hasNext).isInstanceOf(QueryExecutionContext.ReplaySafepointException.class)
+						.hasCause(replay);
+			}
+			assertThat(records.pulls).isEqualTo(2);
+			assertThat(records.closes).isEqualTo(1);
+		});
+	}
+
+	private enum RowFilter {
+		SAME_TERM,
+		TERM_KIND;
+
+		StatementFieldSelection.Demand demand() {
+			return this == SAME_TERM ? LmdbStatementDemandFixtures.sameTerm(StatementFieldSelection.SUBJECT
+					| StatementFieldSelection.OBJECT) : LmdbStatementDemandFixtures.literalObject();
+		}
 	}
 
 	private void withPinnedCursor(CursorCheck check) throws Exception {

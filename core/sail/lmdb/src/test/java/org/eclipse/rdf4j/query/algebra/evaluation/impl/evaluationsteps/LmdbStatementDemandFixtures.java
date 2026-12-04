@@ -12,6 +12,8 @@
 package org.eclipse.rdf4j.query.algebra.evaluation.impl.evaluationsteps;
 
 import org.eclipse.rdf4j.query.algebra.evaluation.impl.evaluationsteps.StatementFieldSelection.Demand;
+import org.eclipse.rdf4j.query.algebra.evaluation.impl.evaluationsteps.StatementFieldSelection.TermKind;
+import org.eclipse.rdf4j.query.algebra.evaluation.impl.evaluationsteps.StatementFieldSelection.TermKindFilter;
 
 public final class LmdbStatementDemandFixtures {
 	private LmdbStatementDemandFixtures() {
@@ -19,5 +21,9 @@ public final class LmdbStatementDemandFixtures {
 
 	public static Demand sameTerm(int fields) {
 		return new Demand(0, fields);
+	}
+
+	public static Demand literalObject() {
+		return new Demand(0, 0, new TermKindFilter(StatementFieldSelection.OBJECT, TermKind.LITERAL));
 	}
 }

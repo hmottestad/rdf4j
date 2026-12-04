@@ -100,6 +100,12 @@ final class LmdbEvaluationStrategy extends DefaultEvaluationStrategy {
 	}
 
 	@Override
+	protected boolean supportsStatementTermKindPrefilter() {
+		return tripleSource instanceof SailDatasetTripleTermSource source && source.hasStableStatementRelation()
+				&& !source.hasPendingStatementChanges();
+	}
+
+	@Override
 	protected Runnable fixedGraphBodyReuseValidator() {
 		return pinnedStatementSource ? statementSource.stableGraphRestrictionValidator() : null;
 	}

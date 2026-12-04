@@ -195,6 +195,11 @@ public final class ArrayBindingBasedQueryEvaluationContext implements QueryEvalu
 	}
 
 	@Override
+	public boolean canOmitDiscardedBindingSetCreation() {
+		return true;
+	}
+
+	@Override
 	public boolean hasTransparentBinding(String name) {
 		return allowsDirectVariableReads() && name != null && allVariablesSet.contains(name);
 	}

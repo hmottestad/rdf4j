@@ -69,6 +69,7 @@ class LmdbStatementIterator extends AbstractCloseableIteration<Statement>
 	 */
 	private int sameTermFields;
 	private long sameTermSkippedRows;
+	private TermKindGate termKindGate;
 	private Statement nextElement;
 	private volatile boolean cancellationRequested;
 	private volatile boolean cancellationClosed;
@@ -227,10 +228,14 @@ class LmdbStatementIterator extends AbstractCloseableIteration<Statement>
 
 	@Override
 	public IntSupplier bufferedRowsSource() {
-		if (getClass() != LmdbStatementIterator.class || order != null || !stableIds || sameTermFields != 0) {
+		if (getClass() != LmdbStatementIterator.class || order != null || !stableIds || filtersStatementRows()) {
 			return null;
 		}
-		return () -> sameTermFields == 0 && !isClosed() ? recordIt.bufferedRows() : 0;
+		return () -> !filtersStatementRows() && !isClosed() ? recordIt.bufferedRows() : 0;
+	}
+
+	private boolean filtersStatementRows() {
+		return sameTermFields != 0 || termKindGate != null;
 	}
 
 	/** The caller validates this iterator's snapshot before it hands out each row; see {@link #snapshotGuarded}. */
@@ -259,6 +264,12 @@ class LmdbStatementIterator extends AbstractCloseableIteration<Statement>
 							return null;
 						}
 					}
+				}
+			}
+			if (termKindGate != null) {
+				quad = skipRejectedTermKinds(quad, termKindGate);
+				if (quad == null) {
+					return null;
 				}
 			}
 			if (order != null) {
@@ -346,7 +357,60 @@ class LmdbStatementIterator extends AbstractCloseableIteration<Statement>
 		deferStatementFields(demand.deferredFields());
 		if (order == null) {
 			sameTermFields = demand.sameTermFields();
+			var filter = demand.termKindFilter();
+			termKindGate = null;
+			if (filter != null && sameTermFields == 0 && stableIds && readSnapshot.valueStore() == valueStore) {
+				int field = switch (filter.field()) {
+				case SUBJECT -> TripleIndex.SUBJ_IDX;
+				case PREDICATE -> TripleIndex.PRED_IDX;
+				case OBJECT -> TripleIndex.OBJ_IDX;
+				default -> throw new AssertionError("Unexpected statement term-kind field");
+				};
+				int requiredKind = switch (filter.kind()) {
+				case IRI -> ValueIds.TERM_KIND_IRI;
+				case BLANK_NODE -> ValueIds.TERM_KIND_BNODE;
+				case LITERAL -> ValueIds.TERM_KIND_LITERAL;
+				case TRIPLE -> ValueIds.TERM_KIND_TRIPLE;
+				};
+				termKindGate = new TermKindGate(filter, field, requiredKind);
+			}
 		}
+	}
+
+	private record TermKindGate(StatementFieldSelection.TermKindFilter filter, int field, int requiredKind) {
+	}
+
+	private long[] skipRejectedTermKinds(long[] quad, TermKindGate gate) throws IOException {
+		long rejected = 0;
+		try {
+			while (quad != null && rejectsTermKind(quad[gate.field()], gate.requiredKind())) {
+				if (!canContinueRejectedRun()) {
+					return null;
+				}
+				rejected++;
+				quad = recordIt.next();
+			}
+			return quad;
+		} finally {
+			if (rejected != 0L) {
+				gate.filter().addRejected(rejected);
+			}
+		}
+	}
+
+	/** An unsupported index ID must still reach the ordinary statement and FILTER path. */
+	static boolean rejectsTermKind(long id, int requiredKind) {
+		int actualKind = ValueIds.termKind(id);
+		if (actualKind == requiredKind || actualKind == ValueIds.TERM_KIND_UNKNOWN
+				|| actualKind == ValueIds.TERM_KIND_POINTER) {
+			return false;
+		}
+		if (ValueIds.isReference(id)) {
+			return ValueIds.referenceOrdinal(id) != 0L;
+		}
+		// Reserved inline codes are not proof of the term needed by the FILTER.
+		int type = ValueIds.getIdType(id);
+		return type == ValueIds.T_DOUBLE || type >= ValueIds.T_INTEGER && type <= ValueIds.T_ORD_NON_POSITIVE_INTEGER;
 	}
 
 	private static boolean holdsSameTerm(long[] quad, int fields) {

@@ -37,11 +37,16 @@ import org.eclipse.rdf4j.query.algebra.Compare;
 import org.eclipse.rdf4j.query.algebra.Exists;
 import org.eclipse.rdf4j.query.algebra.Filter;
 import org.eclipse.rdf4j.query.algebra.Filter.ConditionBindingScope;
+import org.eclipse.rdf4j.query.algebra.IsBNode;
+import org.eclipse.rdf4j.query.algebra.IsLiteral;
+import org.eclipse.rdf4j.query.algebra.IsTriple;
+import org.eclipse.rdf4j.query.algebra.IsURI;
 import org.eclipse.rdf4j.query.algebra.Join;
 import org.eclipse.rdf4j.query.algebra.Not;
 import org.eclipse.rdf4j.query.algebra.QueryModelNode;
 import org.eclipse.rdf4j.query.algebra.SubQueryValueOperator;
 import org.eclipse.rdf4j.query.algebra.TupleExpr;
+import org.eclipse.rdf4j.query.algebra.UnaryValueOperator;
 import org.eclipse.rdf4j.query.algebra.ValueConstant;
 import org.eclipse.rdf4j.query.algebra.ValueExpr;
 import org.eclipse.rdf4j.query.algebra.Var;
@@ -57,6 +62,9 @@ import org.eclipse.rdf4j.query.algebra.evaluation.impl.evaluationsteps.BatchCorr
 import org.eclipse.rdf4j.query.algebra.evaluation.impl.evaluationsteps.OrderedEvaluation;
 import org.eclipse.rdf4j.query.algebra.evaluation.impl.evaluationsteps.RebindableQueryEvaluationStep;
 import org.eclipse.rdf4j.query.algebra.evaluation.impl.evaluationsteps.ScopedUnionInput;
+import org.eclipse.rdf4j.query.algebra.evaluation.impl.evaluationsteps.StatementFieldSelection.TermKind;
+import org.eclipse.rdf4j.query.algebra.evaluation.impl.evaluationsteps.StatementFieldSelection.TermKindFilter;
+import org.eclipse.rdf4j.query.algebra.evaluation.impl.evaluationsteps.StatementPatternQueryEvaluationStep;
 import org.eclipse.rdf4j.query.algebra.evaluation.impl.restrictions.RestrictionCompiler;
 import org.eclipse.rdf4j.query.algebra.evaluation.util.QueryEvaluationUtil;
 import org.eclipse.rdf4j.query.algebra.evaluation.util.QueryEvaluationUtility;
@@ -72,6 +80,7 @@ public class FilterIterator extends FilterIteration<BindingSet> implements Index
 	private final Function<BindingSet, BindingSet> retain;
 	private final FilterCondition outcomes;
 	private final BlankNodeAllocationScope allocation;
+	private final TermKindFilter prefiltered;
 	private final Object solutionBoundary = new Object();
 
 	public static QueryEvaluationStep supply(Filter filter, EvaluationStrategy strategy,
@@ -88,6 +97,13 @@ public class FilterIterator extends FilterIteration<BindingSet> implements Index
 	public static QueryEvaluationStep supply(Filter filter, EvaluationStrategy strategy,
 			QueryEvaluationContext context, EvaluationStatistics evaluationStatistics,
 			boolean selectGroupMemberFields) {
+		return supply(filter, strategy, context, evaluationStatistics, selectGroupMemberFields, false);
+	}
+
+	@InternalUseOnly
+	public static QueryEvaluationStep supply(Filter filter, EvaluationStrategy strategy,
+			QueryEvaluationContext context, EvaluationStatistics evaluationStatistics,
+			boolean selectGroupMemberFields, boolean allowTermKindPrefilter) {
 		QueryEvaluationStep fusedAssignmentJoin = supplyFilteredBindingSetAssignmentJoin(filter, strategy, context,
 				evaluationStatistics);
 		if (fusedAssignmentJoin != null) {
@@ -118,11 +134,25 @@ public class FilterIterator extends FilterIteration<BindingSet> implements Index
 		BiFunction<BindingSet, CloseableIteration<BindingSet>, CloseableIteration<BindingSet>> filterRows = (input,
 				rows) -> new FilterIterator(filter, rows, ves, strategy,
 						ScopedUnionInput.filterInput(filter, condition, input, retain), evaluationStatistics,
-						allocation);
+						allocation, null);
 		Set<String> bindingReads = selectGroupMemberFields ? QueryValueEvaluationStep.knownBindingReads(ves) : null;
-		QueryEvaluationStep standard = RebindableQueryEvaluationStep.unary(filter, arg,
-				child -> input -> filterRows.apply(input, child.evaluate(ScopedUnionInput.argument(filter, input))),
-				bindingReads);
+		var kindTest = allowTermKindPrefilter && effects.isEmpty() ? termKindTest(condition, bindingScope, bindingReads)
+				: null;
+		QueryEvaluationStep standard = RebindableQueryEvaluationStep.unary(filter, arg, child -> {
+			var source = kindTest == null ? null
+					: StatementPatternQueryEvaluationStep.selectTermKind(child,
+							filter.getArg(), kindTest.name(), kindTest.kind());
+			if (source == null) {
+				return input -> filterRows.apply(input, child.evaluate(ScopedUnionInput.argument(filter, input)));
+			}
+			return input -> {
+				var opened = source.apply(ScopedUnionInput.argument(filter, input));
+				return new FilterIterator(filter, opened.rows(), ves, strategy,
+						ScopedUnionInput.filterInput(filter, condition, input, retain), evaluationStatistics,
+						allocation,
+						opened.filter());
+			};
+		}, bindingReads);
 		var restriction = effects.isEmpty() && RestrictionCompiler.enabled(strategy, context)
 				&& RestrictionCompiler.movable(condition)
 						? RestrictionCompiler.unary("filter/original-condition-input", filter, context, arg,
@@ -132,6 +162,31 @@ public class FilterIterator extends FilterIteration<BindingSet> implements Index
 				RestrictionCompiler.attach(standard, restriction));
 		QueryEvaluationStep batched = supplyBatchExistsFilter(filter, strategy, context, arg, generic, bindingScope);
 		return batched != null ? batched : generic;
+	}
+
+	private record TermKindTest(String name, TermKind kind) {
+	}
+
+	private static TermKindTest termKindTest(ValueExpr condition, ConditionBindingScope scope,
+			Set<String> bindingReads) {
+		Class<?> type = condition.getClass();
+		TermKind kind = type == IsLiteral.class ? TermKind.LITERAL
+				: type == IsURI.class ? TermKind.IRI
+						: type == IsBNode.class ? TermKind.BLANK_NODE : type == IsTriple.class ? TermKind.TRIPLE : null;
+		if (kind == null || bindingReads == null || bindingReads.size() != 1 || condition.isRuntimeTelemetryEnabled()
+				|| condition.isExecutionSummaryEnabled()) {
+			return null;
+		}
+		var operand = ((UnaryValueOperator) condition).getArg();
+		if (operand == null || operand.getClass() != Var.class || operand.isRuntimeTelemetryEnabled()
+				|| operand.isExecutionSummaryEnabled()) {
+			return null;
+		}
+		var var = (Var) operand;
+		String name = var.getName();
+		return name != null && bindingReads.contains(name) && scope.allows(name) && !var.hasValue()
+				&& !var.isConstant() && !var.hasApiInputOrigin() && !var.isVariableScopeChange()
+				&& var.getGraphContextDepth() == 0 ? new TermKindTest(name, kind) : null;
 	}
 
 	/**
@@ -362,6 +417,7 @@ public class FilterIterator extends FilterIteration<BindingSet> implements Index
 			EvaluationStrategy strategy, EvaluationStatistics evaluationStatistics) throws QueryEvaluationException {
 		super(iter);
 		this.outcomes = new FilterCondition(filter, evaluationStatistics);
+		this.prefiltered = null;
 		this.allocation = condition.blankNodeEffects().usesSolutionOccurrence()
 				? BlankNodeAllocationScope.currentOrNew()
 				: null;
@@ -381,10 +437,11 @@ public class FilterIterator extends FilterIteration<BindingSet> implements Index
 
 	private FilterIterator(Filter filterNode, CloseableIteration<BindingSet> iter,
 			QueryValueEvaluationStep condition, EvaluationStrategy strategy, Function<BindingSet, BindingSet> retain,
-			EvaluationStatistics evaluationStatistics, BlankNodeAllocationScope allocation)
+			EvaluationStatistics evaluationStatistics, BlankNodeAllocationScope allocation, TermKindFilter prefiltered)
 			throws QueryEvaluationException {
 		super(iter);
 		this.outcomes = new FilterCondition(filterNode, evaluationStatistics);
+		this.prefiltered = prefiltered;
 		this.allocation = allocation;
 		this.condition = condition;
 		this.strategy = strategy;
@@ -454,7 +511,7 @@ public class FilterIterator extends FilterIteration<BindingSet> implements Index
 
 	@Override
 	protected void handleClose() {
-		outcomes.close();
+		outcomes.close(prefiltered == null ? 0L : prefiltered.rejected());
 	}
 
 	@Override
