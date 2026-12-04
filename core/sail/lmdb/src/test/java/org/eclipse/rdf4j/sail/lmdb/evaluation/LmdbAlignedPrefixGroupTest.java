@@ -25,6 +25,7 @@ import java.util.Set;
 import java.util.stream.Stream;
 
 import org.eclipse.rdf4j.common.transaction.IsolationLevels;
+import org.eclipse.rdf4j.model.Literal;
 import org.eclipse.rdf4j.model.Statement;
 import org.eclipse.rdf4j.model.Value;
 import org.eclipse.rdf4j.model.ValueFactory;
@@ -40,6 +41,7 @@ import org.eclipse.rdf4j.repository.sail.SailTupleQuery;
 import org.eclipse.rdf4j.sail.inferencer.InferencerConnection;
 import org.eclipse.rdf4j.sail.lmdb.AdjacencyEngagementTestAccess;
 import org.eclipse.rdf4j.sail.lmdb.LmdbStore;
+import org.eclipse.rdf4j.sail.lmdb.NativeProposalFeatures;
 import org.eclipse.rdf4j.sail.lmdb.config.DirectAdjacencyMode;
 import org.eclipse.rdf4j.sail.lmdb.config.LmdbStoreConfig;
 import org.junit.jupiter.api.Test;
@@ -147,24 +149,70 @@ class LmdbAlignedPrefixGroupTest {
 
 	@Test
 	void adjacencyCanStillCompeteWithTheOrdinaryIndexes() throws InterruptedException {
-		LmdbStore store = new LmdbStore(directory.toFile(),
-				new LmdbStoreConfig("spoc,psoc,posc,ospc").setNativeEvaluationEnabled(true)
-						.setDirectAdjacencyEnabled(true)
-						.setDirectAdjacencyMode(DirectAdjacencyMode.PREFER)
-						.setDirectAdjacencyMaxBytes(1L << 29));
+		var executed = explainReadyGroups(256);
+		String metadata = LmdbNativeAttemptMetrics.PATH_ADJACENCY_AGGREGATE;
+		assertThat(NativeProposalFeatures.offering(executed, metadata).get(metadata))
+				.as("the selector must price its exact predicate headers instead of scanning the quads")
+				.containsEntry("INDEX_SEEK", 11D)
+				.doesNotContainKeys("SCANNED_ROW", "DECODED_ROW");
+	}
+
+	@Test
+	void largerReadyGroupingChoosesMetadataWithoutForcing() throws InterruptedException {
+		var executed = explainReadyGroups(16_384);
+		assertThat(findTextMetric(executed, LmdbNativeExplain.EXECUTION_PATH))
+				.isEqualTo(LmdbNativeAttemptMetrics.PATH_ADJACENCY_AGGREGATE);
+	}
+
+	private GenericPlanNode explainReadyGroups(int subjects) throws InterruptedException {
+		LmdbStore store = adjacencyStore();
 		SailRepository repository = new SailRepository(store);
 		try (SailRepositoryConnection connection = repository.getConnection()) {
-			seed(connection);
+			seed(connection, subjects);
 			assertThat(AdjacencyEngagementTestAccess.buildNow(store)).isTrue();
 			ValueFactory factory = connection.getValueFactory();
 			var query = connection.prepareTupleQuery(QUERY);
 			assertThat(QueryResults.asList(query.evaluate())).containsExactly(
-					group(factory, "p", 576, 256, 10), group(factory, "q", 128, 128, 5));
+					group(factory, "p", 2L * subjects + subjects / 4, subjects, 10),
+					group(factory, "q", subjects / 2, subjects / 2, 5));
 			assertThat(groupCandidates(query.explain(Explanation.Level.Optimized).toGenericPlanNode()))
 					.contains(ROUTE, LmdbNativeAttemptMetrics.PATH_ADJACENCY_AGGREGATE);
+			return query.explain(Explanation.Level.Telemetry).toGenericPlanNode();
 		} finally {
 			repository.shutDown();
 		}
+	}
+
+	@Test
+	void readyAdjacencyRootWalkKeepsItsScanQuote() throws InterruptedException {
+		LmdbStore store = adjacencyStore();
+		SailRepository repository = new SailRepository(store);
+		try (SailRepositoryConnection connection = repository.getConnection()) {
+			seed(connection);
+			assertThat(AdjacencyEngagementTestAccess.buildNow(store)).isTrue();
+			String queryText = "SELECT ?s (COUNT(*) AS ?rows) WHERE { ?s <" + EX + "p> ?o } GROUP BY ?s";
+			var query = connection.prepareTupleQuery(queryText);
+			var rows = QueryResults.asList(query.evaluate());
+			assertThat(rows).hasSize(256);
+			assertThat(rows.stream().mapToLong(row -> ((Literal) row.getValue("rows")).longValue()).sum())
+					.isEqualTo(576L);
+
+			String walk = LmdbNativeAttemptMetrics.PATH_ADJACENCY_AGGREGATE;
+			var executed = query.explain(Explanation.Level.Telemetry).toGenericPlanNode();
+			var features = NativeProposalFeatures.offering(executed, walk).get(walk);
+			assertThat(features.get("SCANNED_ROW")).isPositive();
+			assertThat(features.get("DECODED_ROW")).isPositive();
+		} finally {
+			repository.shutDown();
+		}
+	}
+
+	private LmdbStore adjacencyStore() {
+		return new LmdbStore(directory.toFile(),
+				new LmdbStoreConfig("spoc,psoc,posc,ospc").setNativeEvaluationEnabled(true)
+						.setDirectAdjacencyEnabled(true)
+						.setDirectAdjacencyMode(DirectAdjacencyMode.PREFER)
+						.setDirectAdjacencyMaxBytes(1L << 29));
 	}
 
 	@Test
@@ -342,13 +390,17 @@ class LmdbAlignedPrefixGroupTest {
 	}
 
 	private static void seed(SailRepositoryConnection connection) {
+		seed(connection, 256);
+	}
+
+	private static void seed(SailRepositoryConnection connection, int subjects) {
 		ValueFactory factory = connection.getValueFactory();
 		var predicate = factory.createIRI(EX, "p");
 		var otherPredicate = factory.createIRI(EX, "q");
 		var graph = factory.createIRI(EX, "copies");
 		var shared = factory.createLiteral("shared", "en");
 		connection.begin();
-		for (int i = 0; i < 256; i++) {
+		for (int i = 0; i < subjects; i++) {
 			var subject = factory.createIRI(EX, "s" + i);
 			var object = factory.createLiteral("p" + i % 9);
 			connection.add(subject, predicate, object);

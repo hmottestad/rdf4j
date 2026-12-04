@@ -13,8 +13,8 @@ The starting points are `LmdbNativeAggregatePlanner`, `NativeGroupStep` and `Nat
 - [x] Reproduce native analytical query work.
 - [x] Validate and migrate predicate namespace grouping.
 - [x] Validate and migrate aligned DISTINCT counts.
-- [ ] in_progress — Verify pricing of covering adjacency metadata.
-- [ ] Profile class linkage and sparse controls.
+- [x] Verify pricing of covering adjacency metadata.
+- [ ] in_progress — Profile class linkage and sparse controls.
 - [ ] Evaluate counted joins and domain difference.
 - [ ] Verify combined native and ordinary suites.
 
@@ -56,3 +56,5 @@ The ordinary evaluator now returns the migrated namespace query to standard grou
 The ordinary evaluator no longer opens two B-tree cursors for aligned DISTINCT. It still serves single-index grouping, histograms and filtered counts. The native-disabled regression first observed two prefix cursors. After removal it observed zero and all 421 focused cases passed, including 344 indexed-count parity cases. See `/private/tmp/rdf4j-native-aligned-prefix-b6.O0U7KM/retirement-green/evidence.txt`. Active cancellation on the complete corpus returned EOF in under 1.1 ms for both native operators. Both released their budgets and a subsequent query returned all expected groups.
 
 With adjacency fully serving on TRAIN, Q11 regressed from 4.398 ms for adjacency metadata to 61.188 ms for aligned B-tree runs. Both returned the same nine typed rows. The adjacency producer priced its 37 header lookups and zero scanned rows, but the GROUP chooser overrode that with a generic scan estimate. Verify competitive selection with a serving snapshot as well as one without the metadata.
+
+The chooser now uses the producer's complete quote when a serving adjacency aggregate proves zero scanned and decoded rows. Root walks and incomplete sources retain their scan estimates. The original build failed both the exact quote check on a small input and the automatic choice on a larger input. All 451 focused cases passed after repair. Both warmed executions on the 643,297-quad TRAIN store opened adjacency metadata and returned the same nine typed rows, measuring 5.351 ms versus 4.928 ms on the original branch. See `/private/tmp/rdf4j-native-adjacency-pricing.ooJLC2/choice-green/evidence.txt` and `/private/tmp/rdf4j-native-analytics-b6.i9tTer/q11-pricing-ready-reverse`.
