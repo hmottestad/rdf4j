@@ -33,9 +33,9 @@ The predicate selectivity query grouped by predicate and computed the statement 
 - [x] 2026-12-03 21:15 UTC — Verify route, cardinality, and profiles.
 - [x] 2026-12-03 21:30 UTC — Check retained report rows against MemoryStore.
 - [x] Validate full-scale row production and histogram.
-- [ ] in_progress — Measure full consumption and remaining allocations.
-- [ ] Verify integrated semantics and performance.
-- [ ] Profile remaining analytical query costs.
+- [x] Measure full projection consumption and allocations.
+- [ ] in_progress — Optimize remaining grouped analytical query costs.
+- [ ] Verify cumulative results and performance controls.
 
 ## Observations and decisions
 
@@ -94,6 +94,10 @@ For a fresh corpus replay, run the repository’s QueryPlanSnapshotCli with `--s
 2026-12-03 — Full-scale outcome with both store features disabled and 200,000 awards. Three balanced JVM forks consumed 21.6 million rows per execution. Baseline median time was 16.161 s, query-thread CPU 15.864 s and allocation 20.332 GB. The first combined candidate took 16.177 s with 15.664 GB allocated. Once exclusive projection checked the token once per fully certified row, median time was 13.130 s, CPU 12.907 s and allocation 15.615 GB. All three revised comparisons improved wall time, by 16.5% through 21.5%. Median GC time in the measurement window decreased from 229 ms to 188 ms. The sum of per-pool heap peaks was similar (3.579 GB and 3.597 GB) and is an upper bound rather than a simultaneous heap measurement. Retain the revised projection for integrated verification and measure the term-reading consumer separately. Results and jar fingerprints are in `/private/tmp/rdf4j-lmdb-campaign.R5GvGz/logs/full-report-count`.
 
 The independent three-fork comparison on the complete out-degree histogram verified all ordered RDF terms after every timed evaluation. Median elapsed time improved from 6.7775 s to 2.1565 s (3.14×), query-thread CPU fell from 5.7048 s to 2.1404 s, and allocation fell from 7.0883 GB to 2.8708 GB. Each fork ran one warm-up and two measurements. See `counted-prefix-comparison.log` under the corpus directory for the fork values. On a separate small graph, all 156 RDF-term bags for the grouped-count candidate matched MemoryStore, covering varying grouped fields, constants, unbound variables, duplicate inputs, mixed COUNT/DISTINCT, GRAPH, UNION, OPTIONAL, MINUS and EXISTS. The deterministic dataset and query matrix are in `CountParity.java`.
+
+At revision `56812cba05`, the query module passed all 304 tests. The query evaluation module reported 4,725 tests, zero failures or errors, and two skips. The LMDB unit suite reported 13,813 tests, zero assertion failures, one error, and 42 skips. Its only error was the 60-second deadline in `LmdbBackupServiceTest.backupRemainsConsistentWhileMutationsAndAutoGrowRace`. That error stopped Maven before integration tests. The three runs used the isolated `lmdb-analytics-integration` Maven workspace. Its verify logs are under `logs/20261203T235249.913017Z-10795-7391e892`, `logs/20261203T235443.441613Z-11353-6397c196`, and `logs/20261204T000054.066685Z-12273-d160624b`. Compare whole-class runs on the original and current revisions with identical settings and timed thread samples.
+
+On the same corpus, the namespace report returned 12 groups for 116 predicates. A query-only profile found 56.6% of the 2,836 execution samples in two Java regex matcher frames. A SPARQL rewrite grouped by predicate before the namespace calculation and carried forward the statement count for each predicate. The two executions of the rewrite matched every ordered, typed row from the catalog query. Allocation on the query thread fell from 17.205 GB to 9.97 MB on first execution and 3.42 MB on repeat. The diagnostic overlapped a build. The recording, both queries, output, and empty, unbound, and graph controls are in `/private/tmp/rdf4j-q6-checkpoint.grwZzW/q12-diagnostic`. Test whether the evaluator can safely use the index multiplicity while running each certified expression once per distinct input.
 
 The ordinary prefix cursor can compare a leaf directly to its detached representative key and compute the exclusive successor only on seek or range changes. On the same 14,561,110-statement corpus, the direct cursor emitted the same 3,090,531 groups, counted the same rows and read identical pages. Allocation fell from 569.05 MB to 323.56 MB, or 184.13 to 104.70 bytes per group. Both focused runs passed 70 tests, including forward seek, cross-leaf carry, and representative-key independence. See `/private/tmp/rdf4j-prefix-allocation.zlQHpU/evidence/probe-summary.txt`. This is a cursor measurement. Evaluate its contribution separately in the whole query.
 
