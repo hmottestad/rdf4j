@@ -12,7 +12,8 @@ The starting points are `LmdbNativeAggregatePlanner`, `NativeGroupStep` and `Nat
 
 - [x] Reproduce native analytical query work.
 - [x] Validate and migrate predicate namespace grouping.
-- [ ] in_progress — Validate and migrate aligned DISTINCT counts.
+- [x] Validate and migrate aligned DISTINCT counts.
+- [ ] in_progress — Verify pricing of covering adjacency metadata.
 - [ ] Profile class linkage and sparse controls.
 - [ ] Evaluate counted joins and domain difference.
 - [ ] Verify combined native and ordinary suites.
@@ -51,3 +52,7 @@ The exact native Q12 patch passed 56 focused tests, including the two prior fail
 Q11 now offers native aligned scans when two suitable ordinary index orders cover the same physical snapshot and all aggregate counts follow from their prefix multiplicities. On the full corpus, the automatic planner opened `alignedPrefixRunGroups` in both recorded executions. It visited 10,579,509 predicate/subject runs and 4,595,077 predicate/object runs, counted 14,561,110 rows once, and returned the same 116 ordered typed rows. Stock grouping spent considerable time merging temporary sort runs. The two-index candidate retained the finished groups in budgeted resident memory. On the original branch versus the native candidate, elapsed time fell from 14.271 s to 0.976 s, query-thread CPU from 13.709 s to 0.975 s, and allocation from 3.515 GB to 4.556 MB. The two opposite-order elapsed reductions were 93.07% and 93.25%. The 52 focused tests covered the missing-index control, graph multiplicities, snapshot isolation, early closure, cancellation, memory refusal and retry. See `/private/tmp/rdf4j-native-analytics-b6.i9tTer/q11-finalized-native-abba/q11/summary.json` and `/private/tmp/rdf4j-native-aligned-prefix-b6.O0U7KM/formatted-green/evidence.txt`.
 
 The ordinary evaluator now returns the migrated namespace query to standard grouping. The shared shape matcher preserves the weighted extension for additional expressions and filters directly above GROUP. A hidden graph frame, a scoped variable or a nonstandard REPLACE implementation prevents native reduction. The initial three-test run caught two routing errors. All 59 focused cases subsequently passed. A second warmed comparison on the complete corpus measured 15.050 ms before retirement and 14.450 ms after it, with identical typed results. The two execution orders gave mixed timing differences. See `/private/tmp/rdf4j-native-q12-b6.OcdhSb/retirement/sealed/verified-gate.txt`.
+
+The ordinary evaluator no longer opens two B-tree cursors for aligned DISTINCT. It still serves single-index grouping, histograms and filtered counts. The native-disabled regression first observed two prefix cursors. After removal it observed zero and all 421 focused cases passed, including 344 indexed-count parity cases. See `/private/tmp/rdf4j-native-aligned-prefix-b6.O0U7KM/retirement-green/evidence.txt`. Active cancellation on the complete corpus returned EOF in under 1.1 ms for both native operators. Both released their budgets and a subsequent query returned all expected groups.
+
+With adjacency fully serving on TRAIN, Q11 regressed from 4.398 ms for adjacency metadata to 61.188 ms for aligned B-tree runs. Both returned the same nine typed rows. The adjacency producer priced its 37 header lookups and zero scanned rows, but the GROUP chooser overrode that with a generic scan estimate. Verify competitive selection with a serving snapshot as well as one without the metadata.

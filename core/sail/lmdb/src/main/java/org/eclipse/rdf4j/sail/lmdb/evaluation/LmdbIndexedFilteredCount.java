@@ -322,13 +322,13 @@ public final class LmdbIndexedFilteredCount {
 			LongPredicate having, FilterCondition feedback) implements GroupBuffer {
 
 		@Override
-		public void append(long groupId, long count, long distinct, long secondDistinct) {
+		public void append(long groupId, long count, long distinct) {
 			boolean accepted = keyTest == null || keyTest.matches(scan, groupId);
 			if (feedback != null) {
 				feedback.recordKnownOutcome(accepted, count);
 			}
 			if (accepted && having.test(count)) {
-				rows.append(groupId, count, distinct, secondDistinct);
+				rows.append(groupId, count, distinct);
 			}
 		}
 

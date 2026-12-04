@@ -229,8 +229,8 @@ public final class LmdbGroupCountHistogram {
 		}
 
 		@Override
-		public void append(long groupId, long rows, long distinct, long secondDistinct) {
-			frequencies.addToValue(bucket.value(rows, distinct, secondDistinct), 1L);
+		public void append(long groupId, long rows, long distinct) {
+			frequencies.addToValue(bucket.value(rows, distinct), 1L);
 		}
 
 		@Override

@@ -13,19 +13,8 @@ package org.eclipse.rdf4j.sail.lmdb;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
-import static org.mockito.ArgumentMatchers.any;
-import static org.mockito.ArgumentMatchers.anyLong;
-import static org.mockito.ArgumentMatchers.argThat;
-import static org.mockito.ArgumentMatchers.eq;
-import static org.mockito.ArgumentMatchers.isNull;
-import static org.mockito.Mockito.doReturn;
-import static org.mockito.Mockito.mock;
-import static org.mockito.Mockito.spy;
-import static org.mockito.Mockito.verify;
-import static org.mockito.Mockito.when;
 
 import java.nio.file.Path;
-import java.util.ArrayList;
 import java.util.List;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.Executors;
@@ -43,29 +32,21 @@ import org.eclipse.rdf4j.model.impl.SimpleValueFactory;
 import org.eclipse.rdf4j.model.vocabulary.XSD;
 import org.eclipse.rdf4j.query.BindingSet;
 import org.eclipse.rdf4j.query.QueryInterruptedException;
-import org.eclipse.rdf4j.query.QueryLanguage;
 import org.eclipse.rdf4j.query.QueryResults;
 import org.eclipse.rdf4j.query.algebra.evaluation.function.Function;
 import org.eclipse.rdf4j.query.algebra.evaluation.function.FunctionRegistry;
-import org.eclipse.rdf4j.query.algebra.evaluation.impl.EvaluationStatistics;
-import org.eclipse.rdf4j.query.algebra.evaluation.impl.QueryEvaluationContext;
-import org.eclipse.rdf4j.query.impl.EmptyBindingSet;
-import org.eclipse.rdf4j.query.parser.QueryParserUtil;
 import org.eclipse.rdf4j.repository.RepositoryConnection;
 import org.eclipse.rdf4j.repository.sail.SailRepository;
 import org.eclipse.rdf4j.repository.sail.SailRepositoryConnection;
-import org.eclipse.rdf4j.sail.base.SailDatasetTripleTermSource;
+import org.eclipse.rdf4j.repository.sail.SailTupleQuery;
 import org.eclipse.rdf4j.sail.inferencer.InferencerConnection;
-import org.eclipse.rdf4j.sail.lmdb.LmdbSailStore.LmdbSailDataset;
 import org.eclipse.rdf4j.sail.lmdb.config.LmdbStoreConfig;
-import org.eclipse.rdf4j.sail.lmdb.evaluation.NativeLmdbQuerySource;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 import org.junit.jupiter.api.parallel.Isolated;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
-import org.junit.jupiter.params.provider.ValueSource;
 
 @Isolated("Measures process-wide LMDB prefix-run counters")
 class LmdbMultiDistinctCountTest {
@@ -97,7 +78,7 @@ class LmdbMultiDistinctCountTest {
 	}
 
 	@Test
-	void countsTwoDifferentIndexedOperandsAndCountsMatchingRowsOnlyOnce() {
+	void ordinaryGroupingPreservesRepeatAliasesAndTypedCounts() {
 		open(INDEXES);
 		try (var connection = repository.getConnection()) {
 			var expected = ordinary(connection, SPARQL, false);
@@ -110,17 +91,14 @@ class LmdbMultiDistinctCountTest {
 				assertThat(row.getValue("rows")).isEqualTo(row.getValue("bound"));
 				assertThat(((Literal) row.getValue("rows")).getDatatype()).isEqualTo(XSD.INTEGER);
 			});
-			assertThat(LmdbPrefixRunPlan.OPENED.get() - opened)
-					.as("one prefix cursor for each different DISTINCT operand")
-					.isEqualTo(2L);
-			assertThat(LmdbPrefixRunPlan.RUN_ROWS_COUNTED.get() - counted)
-					.isEqualTo(rows.stream().mapToLong(row -> ((Literal) row.getValue("rows")).longValue()).sum());
+			assertThat(LmdbPrefixRunPlan.OPENED.get()).isEqualTo(opened);
+			assertThat(LmdbPrefixRunPlan.RUN_ROWS_COUNTED.get()).isEqualTo(counted);
 		}
 	}
 
 	@ParameterizedTest
 	@CsvSource({ "s,p,o", "p,s,o", "o,s,p" })
-	void distinctOnlySupportsEachGroupingFieldAndBothStatementPlanes(String group, String first, String second) {
+	void ordinaryDistinctCountsEveryGroupingFieldAndBothStatementPlanes(String group, String first, String second) {
 		open(INDEXES);
 		String query = grouped(group, first, second, "?s ?p ?o", false);
 		try (var connection = repository.getConnection()) {
@@ -128,7 +106,7 @@ class LmdbMultiDistinctCountTest {
 			long opened = LmdbPrefixRunPlan.OPENED.get();
 			long counted = LmdbPrefixRunPlan.RUN_ROWS_COUNTED.get();
 			assertThat(evaluate(connection, query, true)).containsExactlyElementsOf(expected);
-			assertThat(LmdbPrefixRunPlan.OPENED.get() - opened).isEqualTo(4L);
+			assertThat(LmdbPrefixRunPlan.OPENED.get()).isEqualTo(opened);
 			assertThat(LmdbPrefixRunPlan.RUN_ROWS_COUNTED.get()).isEqualTo(counted);
 		}
 	}
@@ -159,14 +137,14 @@ class LmdbMultiDistinctCountTest {
 	}
 
 	@Test
-	void positiveIterationCacheThresholdRetainsIndexedGrouping() {
+	void ordinaryGroupingSupportsPositiveIterationCacheThreshold() {
 		open(INDEXES, 1L);
 		String unordered = SPARQL.substring(0, SPARQL.lastIndexOf(" ORDER BY"));
 		try (var connection = repository.getConnection()) {
 			var expected = ordinary(connection, unordered, false);
 			long opened = LmdbPrefixRunPlan.OPENED.get();
 			assertThat(evaluate(connection, unordered, false)).containsExactlyInAnyOrderElementsOf(expected).hasSize(2);
-			assertThat(LmdbPrefixRunPlan.OPENED.get() - opened).isEqualTo(2L);
+			assertThat(LmdbPrefixRunPlan.OPENED.get()).isEqualTo(opened);
 		}
 	}
 
@@ -200,7 +178,7 @@ class LmdbMultiDistinctCountTest {
 	}
 
 	@Test
-	void bothScansUseTheSameSnapshotAndNewQueriesSeeLaterCommits() {
+	void ordinaryGroupingUsesTheSnapshotAndNewQueriesSeeLaterCommits() {
 		open(INDEXES);
 		try (var reader = repository.getConnection(); var writer = repository.getConnection()) {
 			reader.begin(IsolationLevels.SNAPSHOT);
@@ -208,7 +186,7 @@ class LmdbMultiDistinctCountTest {
 			writer.add(S1, iri("later-predicate"), O3, G1);
 			long opened = LmdbPrefixRunPlan.OPENED.get();
 			assertThat(evaluate(reader, SPARQL, false)).containsExactlyElementsOf(original);
-			assertThat(LmdbPrefixRunPlan.OPENED.get() - opened).isEqualTo(2L);
+			assertThat(LmdbPrefixRunPlan.OPENED.get()).isEqualTo(opened);
 			reader.rollback();
 			var latest = ordinary(reader, SPARQL, false);
 			assertThat(latest).hasSize(original.size() + 1);
@@ -244,52 +222,13 @@ class LmdbMultiDistinctCountTest {
 		}
 	}
 
-	@ParameterizedTest
-	@ValueSource(booleans = { true, false })
-	void aSecondCursorDeclineOrGroupMismatchFallsBackBeforeReturningRows(boolean unavailable) throws Exception {
-		var store = open(INDEXES);
-		try (var connection = repository.getConnection();
-				var dataset = NativeQuerySourceAccess.openExplicitDataset(store)) {
-			var observed = spy((LmdbSailDataset) dataset);
-			long first = observed.idOf(P1);
-			long second = observed.idOf(P2);
-			long firstGroup = Long.compareUnsigned(first, second) < 0 ? first : second;
-			var returned = new AtomicInteger(-1);
-			LmdbPrefixRunCursor unexpectedGroup = mock(LmdbPrefixRunCursor.class);
-			when(unexpectedGroup.next()).thenAnswer(invocation -> returned.incrementAndGet() < 2);
-			when(unexpectedGroup.prefixValue(TripleIndex.PRED_IDX))
-					.thenAnswer(invocation -> returned.get() == 0 ? firstGroup : Long.MAX_VALUE);
-			doReturn(unavailable ? null : unexpectedGroup).when(observed)
-					.prefixRuns(
-							argThat(plan -> plan.indexName().startsWith("posc")), anyLong(), anyLong(), anyLong(),
-							anyLong(),
-							eq(false), isNull(), any(NativeLmdbQuerySource.CursorCancellation.class));
-			var tripleSource = new SailDatasetTripleTermSource(VF, observed);
-			var strategy = new LmdbEvaluationStrategy(tripleSource, null, null, 0, new EvaluationStatistics(), false);
-			var expression = QueryParserUtil.parseTupleQuery(QueryLanguage.SPARQL, SPARQL, null).getTupleExpr();
-			var step = strategy.precompile(expression, new QueryEvaluationContext.Minimal(null));
-			var expected = ordinary(connection, SPARQL, false);
-			long opened = LmdbPrefixRunPlan.OPENED.get();
-			List<BindingSet> actual = new ArrayList<>();
-			try (var rows = step.evaluate(EmptyBindingSet.getInstance())) {
-				while (rows.hasNext()) {
-					actual.add(rows.next());
-				}
-			}
-			assertThat(actual).containsExactlyElementsOf(expected);
-			assertThat(LmdbPrefixRunPlan.OPENED.get() - opened).isEqualTo(1L);
-			if (!unavailable) {
-				verify(unexpectedGroup).close();
-			}
-		}
-	}
-
 	@Test
-	void groupResultsCanBeClosedFromAnotherThreadAndCancellationClosesBothCursors() throws Exception {
-		open(INDEXES);
+	void nativeResultsCanBeClosedFromAnotherThreadAndCancellationClosesBothCursors() throws Exception {
+		open(INDEXES, 0L, true);
 		try (var connection = repository.getConnection(); var worker = Executors.newSingleThreadExecutor()) {
 			String unordered = SPARQL.substring(0, SPARQL.lastIndexOf(" ORDER BY"));
-			var query = connection.prepareTupleQuery(unordered);
+			var query = (SailTupleQuery) connection.prepareTupleQuery(unordered);
+			query.setForcedLmdbExecutionStrategy("alignedPrefixRunGroups");
 			query.setIncludeInferred(false);
 			try (var rows = query.evaluate()) {
 				assertThat(rows.hasNext()).isTrue();
@@ -346,8 +285,12 @@ class LmdbMultiDistinctCountTest {
 	}
 
 	private LmdbStore open(String indexes, long threshold) {
+		return open(indexes, threshold, false);
+	}
+
+	private LmdbStore open(String indexes, long threshold, boolean nativeEnabled) {
 		var store = new LmdbStore(directory.toFile(), new LmdbStoreConfig(indexes)
-				.setNativeEvaluationEnabled(false)
+				.setNativeEvaluationEnabled(nativeEnabled)
 				.setDirectAdjacencyEnabled(false));
 		store.setIterationCacheSyncThreshold(threshold);
 		repository = new SailRepository(store);
