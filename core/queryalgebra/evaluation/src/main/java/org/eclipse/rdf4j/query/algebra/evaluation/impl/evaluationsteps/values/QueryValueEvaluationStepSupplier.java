@@ -85,7 +85,12 @@ public class QueryValueEvaluationStepSupplier {
 
 	private static QueryValueEvaluationStep make(QueryValueEvaluationStep arg, String errorMessage,
 			Function<BindingSet, Value> function) {
-		if (arg.isConstant()) {
+		return make(arg.isConstant(), errorMessage, function);
+	}
+
+	private static QueryValueEvaluationStep make(boolean constant, String errorMessage,
+			Function<BindingSet, Value> function) {
+		if (constant) {
 			try {
 				Value datatype = function.apply(EmptyBindingSet.getInstance());
 				return new QueryValueEvaluationStep.ConstantQueryValueEvaluationStep(datatype);
@@ -186,7 +191,8 @@ public class QueryValueEvaluationStepSupplier {
 			QueryValueEvaluationStep langArg,
 			QueryValueEvaluationStep dirArg,
 			ValueFactory vf) {
-		return make(lexArg, "strLangDir called on constant that throws",
+		return make(lexArg.isConstant() && langArg.isConstant() && dirArg.isConstant(),
+				"strLangDir called on constant that throws",
 				bs -> strLangDir(lexArg, langArg, dirArg, bs, vf));
 	}
 

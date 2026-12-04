@@ -17,6 +17,7 @@ import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 
 import java.util.List;
 
+import org.eclipse.rdf4j.model.Literal;
 import org.eclipse.rdf4j.model.Value;
 import org.eclipse.rdf4j.model.ValueFactory;
 import org.eclipse.rdf4j.model.impl.SimpleValueFactory;
@@ -32,6 +33,7 @@ import org.eclipse.rdf4j.query.algebra.If;
 import org.eclipse.rdf4j.query.algebra.MathExpr;
 import org.eclipse.rdf4j.query.algebra.Not;
 import org.eclipse.rdf4j.query.algebra.Or;
+import org.eclipse.rdf4j.query.algebra.StrLangDir;
 import org.eclipse.rdf4j.query.algebra.ValueConstant;
 import org.eclipse.rdf4j.query.algebra.Var;
 import org.eclipse.rdf4j.query.algebra.evaluation.ArrayBindingSet;
@@ -57,6 +59,33 @@ class DefaultEvaluationStrategyValueExprErrorTest {
 
 		assertThat(step.isConstant()).isTrue();
 		assertThat(step.evaluate(EmptyBindingSet.getInstance()).stringValue()).isEqualTo("3");
+	}
+
+	@Test
+	void constantLexicalFormDoesNotFreezeVariableLanguageAndDirection() {
+		var expression = new StrLangDir(new ValueConstant(VF.createLiteral("memo")), Var.of("lang"),
+				Var.of("direction"));
+		var step = strategy().precompile(expression, context());
+		var row = new QueryBindingSet();
+		row.addBinding("lang", VF.createLiteral("en"));
+		row.addBinding("direction", VF.createLiteral("ltr"));
+		assertThat(step.evaluate(row)).isEqualTo(VF.createLiteral("memo", "en", Literal.BaseDirection.LTR));
+
+		row.setBinding("lang", VF.createLiteral("ar"));
+		row.setBinding("direction", VF.createLiteral("rtl"));
+		assertThat(step.evaluate(row)).isEqualTo(VF.createLiteral("memo", "ar", Literal.BaseDirection.RTL));
+	}
+
+	@Test
+	void directedLanguageWithAllConstantOperandsRemainsConstant() {
+		var expression = new StrLangDir(new ValueConstant(VF.createLiteral("memo")),
+				new ValueConstant(VF.createLiteral("ar")), new ValueConstant(VF.createLiteral("rtl")));
+
+		var step = strategy().precompile(expression, context());
+
+		assertThat(step.isConstant()).isTrue();
+		assertThat(step.evaluate(EmptyBindingSet.getInstance()))
+				.isEqualTo(VF.createLiteral("memo", "ar", Literal.BaseDirection.RTL));
 	}
 
 	@Test
