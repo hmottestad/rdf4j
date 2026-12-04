@@ -1,0 +1,45 @@
+# Move counted analytical operators into native LMDB evaluation
+
+Maintain this ExecPlan according to `.agent/PLANS.md`. Work on `GH-0000-lmdb-fallback-analytics`. Commit `b6d31308f5` preserves the starting implementation, including the experimental routes in the ordinary evaluator.
+
+## Purpose and context
+
+Large analytical SPARQL queries can often count repeated keys directly in an LMDB B-tree. An ordered prefix run consists of consecutive matching statements that share leading index fields. Its row count includes duplicate solution occurrences. The native evaluator can choose such a scan when the store serves ordinary statement indexes, including when direct adjacency is disabled. The planner must compare this work with existing native execution on the actual snapshot.
+
+The starting points are `LmdbNativeAggregatePlanner`, `NativeGroupStep` and `NativeAggregateAlternative` in `core/sail/lmdb/src/main/java/org/eclipse/rdf4j/sail/lmdb/evaluation/`. The first collects possible implementations of a GROUP. The second chooses among them at evaluation time. A prepared alternative describes and opens the same physical operation, under the query's cancellation token and memory ledger. The older `LmdbWeightedGroup` and `LmdbIndexedDistinctCount` in that directory are references for semantics and physical access. Their tests also cover query shapes beyond the first two milestones.
+
+## Progress
+
+- [ ] in_progress — Reproduce native analytical query work.
+- [ ] Validate and migrate predicate namespace grouping.
+- [ ] Validate and migrate aligned DISTINCT counts.
+- [ ] Profile class linkage and sparse controls.
+- [ ] Evaluate counted joins and domain difference.
+- [ ] Verify combined native and ordinary suites.
+
+## Milestones and acceptance
+
+1. Execute the original ANALYTICS catalog's namespace statement share (Q12) and predicate selectivity (Q11) with native evaluation enabled on the baseline. Record actual GROUP winners, typed ordered results and storage work. The earlier 643,297-quad TRAIN probe observed 643,297 BIND evaluations in Q12 and one full statement scan in Q11. Recheck these on the preserved branch before attributing any change to native execution.
+2. For Q12, teach the native predicate classifier to use an exact predicate-leading B-tree run. Charge the cost of the B-tree scan and report its actual source. Evaluate the grouping key once per predicate, retain COUNT multiplicities and distinguish predicate DISTINCT from statement count. Exercise both adjacency modes and unsupported grouping expressions. The public-query test must catch the original extra work before editing production code.
+3. For Q11, align group IDs from two ordered streams on the same snapshot. For the catalog's predicate grouping, the required orders are predicate/subject and predicate/object. Take per-group row multiplicity from one stream. Only publish output after groups and coverage align. Use the query ledger for retained results. Prove refusal before publication for missing orders, unstable bindings or insufficient memory. The default `spoc,posc` configuration is a missing-order control.
+4. Following those migrations, profile class linkage against the existing native type matrix on dense and sparse inputs. Evaluate furnishing a shared budgeted membership table as a competing native candidate. Evaluate the indexed two-pattern grouped join outside the matrix's admitted orientations and the ordered COUNT DISTINCT anti-intersection for NOT EXISTS. Qualify each against the best existing native winner before retiring its fallback route.
+
+## Execution and verification
+
+From the repository root, use a private Git checkout on the measured revision and a workspace-local Maven repository. Keep full-corpus LMDB directories outside targets cleaned by Maven. Run the root quick clean install and use `python3 .codex/skills/mvnf/scripts/mvnf.py LmdbPredicatePlaneGroupingTest --retain-logs` for the first native regression. Select the new aligned DISTINCT test and the existing `LmdbMultiDistinctCountTest` for the second. Save each initial Surefire report before rerunning the selection. Exercise ordered typed results against a reference, including all aggregate aliases, sparse input, empty input, graph/dataset restrictions, incoming bindings, cancellation, early closure and memory refusal.
+
+For performance, use private copies of the complete 14,561,110-statement corpus with identical indexes for each revision. Alternate warmed baseline and candidate JVMs in both orders. Record full consumption time, query-thread CPU and allocation, digests, actual operator selection and physical counters. Use a separate profile to locate where work moved. Use the automatic chooser for acceptance and document forced paths only as diagnostic controls. Run native-enabled adjacency-on controls and verify native-disabled semantics independently of the two experimental algorithms.
+
+After integration, run `python3 .codex/skills/mvnf/scripts/mvnf.py core/queryalgebra/evaluation --retain-logs` and `python3 .codex/skills/mvnf/scripts/mvnf.py core/sail/lmdb --retain-logs` in the verified checkout. Inspect Surefire and Failsafe and triage any failure. Commit each accepted migration separately. Reproduce a trial by building its parent and candidate in isolated directories and copying the same original store for each. Historical commit `b6d31308f5` remains available for comparisons.
+
+## Decision log
+
+On December 4, 2026, the user chose namespace grouping first and aligned DISTINCT second. Remove the corresponding experimental ordinary behavior as each native equivalent is verified. Keep broader weighted expressions available until they have a verified native replacement. The overhead-only branch has its own PR.
+
+## Surprises and discoveries
+
+On the earlier native-enabled TRAIN probe, the out-degree histogram already used the run-count histogram and class linkage already used the type matrix. Namespace grouping had a native adjacency classifier whose reduction loop already consumed a prefix cursor. The ordinary index still needs its own cost and telemetry.
+
+## Outcomes and retrospective
+
+The branch switch and native implementation scope are established. Record accepted native measurements and verification at each milestone.
