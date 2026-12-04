@@ -59,11 +59,12 @@ import org.eclipse.rdf4j.query.impl.BlankNodeAllocationScope;
 import org.eclipse.rdf4j.sail.base.SailDatasetTripleTermSource;
 import org.eclipse.rdf4j.sail.lmdb.LmdbSailStore.LmdbSailDataset;
 import org.eclipse.rdf4j.sail.lmdb.evaluation.LmdbGroupCountHistogram;
+import org.eclipse.rdf4j.sail.lmdb.evaluation.LmdbIndexedDatatypeGroup;
 import org.eclipse.rdf4j.sail.lmdb.evaluation.LmdbIndexedDistinct;
 import org.eclipse.rdf4j.sail.lmdb.evaluation.LmdbIndexedDistinctCount;
 import org.eclipse.rdf4j.sail.lmdb.evaluation.LmdbIndexedExistsCount;
-import org.eclipse.rdf4j.sail.lmdb.evaluation.LmdbIndexedTwoPatternGroup;
 import org.eclipse.rdf4j.sail.lmdb.evaluation.LmdbIndexedFilteredCount;
+import org.eclipse.rdf4j.sail.lmdb.evaluation.LmdbIndexedTwoPatternGroup;
 import org.eclipse.rdf4j.sail.lmdb.evaluation.LmdbWeightedGroup;
 
 /**
@@ -363,6 +364,10 @@ final class LmdbEvaluationStrategy extends DefaultEvaluationStrategy {
 			return indexed;
 		}
 		if (!isTrackResultSize() && !isTrackTime()) {
+			var datatypeInput = LmdbIndexedDatatypeGroup.prepare(node, context, tripleSource, stockFilterStatistics);
+			if (datatypeInput != null) {
+				return prepareGroup(node, context, datatypeInput);
+			}
 			var countedInput = LmdbWeightedGroup.prepare(node, context, tripleSource);
 			if (countedInput != null) {
 				return prepareGroup(node, context, countedInput);

@@ -274,7 +274,15 @@ public class ValueIds {
 		if (!isCoreLiteralReference(id)) {
 			return CoreDatatype.NONE;
 		}
-		int tag = (int) (getValue(id) & CORE_LITERAL_DATATYPE_MASK);
+		return coreDatatypeForTag((int) (getValue(id) & CORE_LITERAL_DATATYPE_MASK));
+	}
+
+	/** A stable datatype tag, or NONE for a missing or reserved encoding. */
+	@InternalUseOnly
+	public static CoreDatatype coreDatatypeForTag(int tag) {
+		if (tag <= 0 || tag >= CORE_DATATYPES_BY_TAG.length) {
+			return CoreDatatype.NONE;
+		}
 		CoreDatatype datatype = CORE_DATATYPES_BY_TAG[tag];
 		return datatype == null ? CoreDatatype.NONE : datatype;
 	}

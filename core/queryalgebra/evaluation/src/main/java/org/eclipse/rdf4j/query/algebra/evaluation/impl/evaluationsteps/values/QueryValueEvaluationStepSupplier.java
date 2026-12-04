@@ -16,6 +16,7 @@ import java.util.Set;
 import java.util.function.Function;
 import java.util.function.Predicate;
 
+import org.eclipse.rdf4j.common.annotation.InternalUseOnly;
 import org.eclipse.rdf4j.common.net.ParsedIRI;
 import org.eclipse.rdf4j.model.BNode;
 import org.eclipse.rdf4j.model.IRI;
@@ -120,22 +121,21 @@ public class QueryValueEvaluationStepSupplier {
 	}
 
 	private static Value datatype(QueryValueEvaluationStep arg, BindingSet bindings) {
-		Value v = arg.evaluate(bindings);
-
-		if (v instanceof Literal literal) {
-
-			if (literal.getDatatype() != null) {
-				// literal with datatype
-				return literal.getDatatype();
-			} else if (literal.getLanguage().isPresent()) {
-				return CoreDatatype.RDF.LANGSTRING.getIri();
-			} else {
-				// simple literal
-				return CoreDatatype.XSD.STRING.getIri();
-			}
-
+		Value value = arg.evaluate(bindings);
+		if (value instanceof Literal literal) {
+			return literalDatatype(literal);
 		}
 		throw new ValueExprEvaluationException();
+	}
+
+	/** The ordinary DATATYPE result for an accepted literal. */
+	@InternalUseOnly
+	public static IRI literalDatatype(Literal literal) {
+		if (literal.getDatatype() != null) {
+			return literal.getDatatype();
+		}
+		return literal.getLanguage().isPresent() ? CoreDatatype.RDF.LANGSTRING.getIri()
+				: CoreDatatype.XSD.STRING.getIri();
 	}
 
 	public static QueryValueEvaluationStep prepareVar(Var var, QueryEvaluationContext context) {

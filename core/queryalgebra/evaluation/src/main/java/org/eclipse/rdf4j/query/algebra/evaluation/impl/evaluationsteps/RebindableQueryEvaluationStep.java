@@ -21,6 +21,7 @@ import org.eclipse.rdf4j.common.annotation.InternalUseOnly;
 import org.eclipse.rdf4j.common.iteration.CloseableIteration;
 import org.eclipse.rdf4j.query.BindingSet;
 import org.eclipse.rdf4j.query.algebra.Extension;
+import org.eclipse.rdf4j.query.algebra.Filter;
 import org.eclipse.rdf4j.query.algebra.StatementPattern;
 import org.eclipse.rdf4j.query.algebra.TupleExpr;
 import org.eclipse.rdf4j.query.algebra.UnaryTupleOperator;
@@ -89,6 +90,18 @@ public final class RebindableQueryEvaluationStep implements AttachableStep {
 	@InternalUseOnly
 	public static boolean canSelectGroupMemberFields(TupleExpr owner, QueryEvaluationStep step) {
 		return groupMemberStep(owner, step) != null;
+	}
+
+	/** Certifies the entire stock FILTER/extension chain before a store supplies equivalent counted members. */
+	@InternalUseOnly
+	public static boolean hasStockGroupMemberChain(TupleExpr owner, QueryEvaluationStep step) {
+		if (owner.getClass() == StatementPattern.class) {
+			return StatementPatternQueryEvaluationStep.canReplaceGroupMemberSource(owner, step);
+		}
+		var unary = groupMemberStep(owner, step);
+		return unary != null && owner instanceof UnaryTupleOperator operator
+				&& (owner.getClass() == Filter.class || unary.replacesExtensionSource)
+				&& hasStockGroupMemberChain(operator.getArg(), unary.left);
 	}
 
 	/** Rebinds only the actual stock chain selected for an ordinary GROUP invocation. */

@@ -25,6 +25,8 @@ Each row below compares variants within the same experiment. Elapsed times are m
 | High in-degree objects, compare the counted object run with HAVING before retaining the group | 6.164 → 0.358 s | 6.062 GB → 4.43 MB |
 | Class–predicate usage, multiply matching counts from two ordinary index scans | 3.768 → 1.116 s | 9.290 GB → 6.02 MB |
 | Literal datatype histogram, let BIND take ownership of a fresh row delivered by a stock term-kind filter | 0.947 → 0.918 s | 2.236 → 1.882 GB |
+| Literal datatype histogram, count encoded datatype tags in an ordered statement scan | 982 → 297 ms | 1.882 GB → 197 KB |
+| Same histogram, add batched cancellation and replay checks to the counted scan | 299 → 309 ms | 197 → 197 KB |
 
 In every fork the compact iterator produced 21,600,000 rows and the same lexical checksum (4,195,924,284,927,206,724). Elapsed time improved in all three pairs, by 2.9% to 8.0%. Median query-thread CPU fell from 20.864 s to 19.126 s. Median GC time rose from 153 ms to 243 ms and the sum of per-pool peaks rose from 3.725 GB to 3.833 GB. The latter can include peaks at different times. See `logs/full-iterator-terms` under the campaign directory for the per-fork logs. A separate recording of ten 10,000-award term reads sampled zero linked-map entries allocated by result expansion. Canonical binding creation and OPTIONAL replay accounted for 42.7% and 36.2% of sampled allocation, respectively.
 
@@ -66,6 +68,12 @@ The buyer SUM allocated 38.557 MB before and 34.174 MB after. Its paired time di
 - [ ] Verify cumulative results and performance controls.
 
 ## Observations and decisions
+
+Measure cancellation from the stop request on a running query until its worker exits and releases its resources. The user allows several seconds of latency and additional rows during that interval. Batch checks in hot loops where the measured response time allows it. Exercise long scans that reject all rows, skewed joins and early close. Preserve the behavior of independently registered execution observers.
+
+The literal datatype histogram counts core datatypes by their stable stored tag. For a datatype without a known tag, the evaluator resolves one literal per contiguous ID run and uses ordinary DATATYPE semantics. All 3,682,061 literals on the full corpus had a usable tag. Seven ordered RDF-term rows matched ordinary evaluation. An initial counted-prefix implementation slowed the 235-positive-in-120,000-row control from 2.68 to 7.53 ms. Batched ordinary records reduced that cost to 2.79 ms and improved both repeated and unique custom-datatype controls. Two further pairs with cancellation and replay checks took 309 ms on the corpus and 2.90 ms on the sparse fixture. The measurements, regression reports and workload configuration are in `/private/tmp/rdf4j-private-lmdb-bindings.ZIZZDv/evidence`.
+
+In the live cancellation check, the controller requested cancellation after roughly 16,500 pulls of the 14.56 million statements. The worker stopped 0.024–1.326 ms after the request with ordinary token forwarding and 0.049–0.067 ms with forwarding suppressed. Every run closed its one cursor. The same prepared GROUP then completed on the same snapshot with the original seven datatype counts. See `datatype-cancellation-corpus-actual/run.log` in the same evidence directory.
 
 The exact prefix walker now remembers the encoded prefix lengths of the current leaf's selected tail and the last differing key. On the high in-degree query these positions accounted for 8,977,237 of 14,977,962 length validations. The existing work counter and cancellation checks still run at every original site. Three paired forks on `5a21a68be3` improved the out-degree histogram by 12.1%, high in-degree by 5.2%, and predicate selectivity by 7.8% in median paired wall time. All nine pairs improved and every result and warmed physical counter matched. A control opening 768 cursors on a single dense group paid an extra 0.12 to 1.01 ms per batch and 8 bytes per cursor. Both versions passed the same 34 cursor tests. The mixed-width test detected a deliberately omitted leaf reset, which split a six-row group after four rows. See `/private/tmp/rdf4j-q9-post-group-threshold.wmCRP3/prefix-length-probe` for the measurements and cancellation traces.
 
