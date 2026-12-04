@@ -118,6 +118,19 @@ class LmdbStatementDemandLifecycleTest {
 		});
 	}
 
+	@Test
+	void sameTermFilterRevokesAlreadyExposedBufferReadiness() throws Exception {
+		withPinnedCursor((cursor, records, snapshot) -> {
+			var ready = cursor.bufferedRowsSource();
+			assertThat(ready.getAsInt()).isEqualTo(BUFFERED_ROWS);
+			cursor.deferStatementFields(LmdbStatementDemandFixtures.sameTerm(StatementFieldSelection.SUBJECT
+					| StatementFieldSelection.OBJECT));
+			assertThat(ready.getAsInt()).isZero();
+			assertThat(cursor.bufferedRowsSource()).isNull();
+			assertThat(records.pulls).isZero();
+		});
+	}
+
 	private static void applyDemand(LmdbStatementIterator cursor) {
 		cursor.deferStatementFields(LmdbStatementDemandFixtures.sameTerm(StatementFieldSelection.SUBJECT
 				| StatementFieldSelection.OBJECT));

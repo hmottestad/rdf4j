@@ -227,10 +227,10 @@ class LmdbStatementIterator extends AbstractCloseableIteration<Statement>
 
 	@Override
 	public IntSupplier bufferedRowsSource() {
-		if (getClass() != LmdbStatementIterator.class || order != null || !stableIds) {
+		if (getClass() != LmdbStatementIterator.class || order != null || !stableIds || sameTermFields != 0) {
 			return null;
 		}
-		return recordIt::bufferedRows;
+		return () -> sameTermFields == 0 && !isClosed() ? recordIt.bufferedRows() : 0;
 	}
 
 	/** The caller validates this iterator's snapshot before it hands out each row; see {@link #snapshotGuarded}. */

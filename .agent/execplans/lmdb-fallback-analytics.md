@@ -59,6 +59,8 @@ The buyer SUM allocated 38.557 MB before and 34.174 MB after. Its paired time di
 
 The all-rejected repeated-variable scan exposed a cursor lifecycle defect. A reentrant close or local cancellation on the first raw record still allowed 257 pulls, and an invalidated snapshot could appear exhausted. The cursor now checks these conditions before requesting another rejected record. An interruption reported by the record reader remains observable, including a suppressed cleanup failure. The lifecycle and existing iterator tests passed all 14 cases. See the canonical red and corrected lifecycle Surefire reports in `/private/tmp/rdf4j-term-kind-filter.ybbubR/evidence`.
 
+The same scan advertised 256 immediately available statements even when all 256 buffered records failed the repeated-variable condition. Installing that condition now revokes a previously obtained availability estimate and suppresses new estimates. Checking availability consumes zero records. All 15 focused cursor tests passed. See `same-term-buffer-corrected-reports` in the same evidence directory.
+
 ### Surprises & Discoveries
 
 At revision `fcef900358`, 200,000 awards gave 21,600,000 distinct rows in one warmed 16.009 s run. The query thread allocated 19,929 MB. In a separate full-scale JFR, 53.22% of sampled allocated bytes came from `ArrayBindingSet.IndexedLayout.replay`. Projection accounted for 11.55% of Java leaf execution samples. The optimizer already uses an existence test for the unprojected publication channel. On 1,024 awards the terminal OPTIONAL had 110,432 memo hits in 110,592 probes, and DISTINCT removed zero rows. Other datasets can have duplicates.
