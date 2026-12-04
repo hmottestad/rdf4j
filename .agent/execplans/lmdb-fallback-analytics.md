@@ -22,6 +22,7 @@ Each row below compares variants within the same experiment. Elapsed times are m
 | Count distinct subjects occurring as objects, align the two ordinary index scans | 10.435 → 0.474 s | 8.919 GB → 3.14 MB |
 | Namespace statement share, evaluate the namespace once per counted predicate | 12.780 s → 22.1 ms | 17.177 GB → 4.08 MB |
 | Literal datatype histogram, reject mismatching IDs before creating statements and bindings | 1.745 → 0.946 s | 4.673 → 2.236 GB |
+| High in-degree objects, compare the counted object run with HAVING before retaining the group | 6.164 → 0.358 s | 6.062 GB → 4.43 MB |
 
 In every fork the compact iterator produced 21,600,000 rows and the same lexical checksum (4,195,924,284,927,206,724). Elapsed time improved in all three pairs, by 2.9% to 8.0%. Median query-thread CPU fell from 20.864 s to 19.126 s. Median GC time rose from 153 ms to 243 ms and the sum of per-pool peaks rose from 3.725 GB to 3.833 GB. The latter can include peaks at different times. See `logs/full-iterator-terms` under the campaign directory for the per-fork logs. A separate recording of ten 10,000-award term reads sampled zero linked-map entries allocated by result expansion. Canonical binding creation and OPTIONAL replay accounted for 42.7% and 36.2% of sampled allocation, respectively.
 
@@ -61,6 +62,8 @@ The buyer SUM allocated 38.557 MB before and 34.174 MB after. Its paired time di
 - [ ] Verify cumulative results and performance controls.
 
 ## Observations and decisions
+
+The high in-degree query reads 4,492,815 distinct object runs from one ordinary index. It applies the group-key filter to each run and counts its full multiplicity in selectivity feedback. Only 114 groups pass HAVING. Three paired forks against `a962fffa8a` returned the same 114 ordered RDF rows and reduced elapsed time by 93.4% to 94.2%. Both stock learners recorded 10,879,049 passing and 3,682,061 rejected statements. The index path leaves opaque constants, scopes and callbacks to ordinary evaluation. Public query checks also matched when a native predicate changed between preparation, evaluation and the first pull. A warmed recording attributed 78.7% of query-thread CPU samples to advancing the exact cursor. The paired timings, typed results, JFR and fixed-predicate controls are under `/private/tmp/rdf4j-q9-post-group-threshold.wmCRP3`.
 
 The all-rejected repeated-variable scan exposed a cursor lifecycle defect. A reentrant close or local cancellation on the first raw record still allowed 257 pulls, and an invalidated snapshot could appear exhausted. The cursor now checks these conditions before requesting another rejected record. An interruption reported by the record reader remains observable, including a suppressed cleanup failure. The lifecycle and existing iterator tests passed all 14 cases. See the canonical red and corrected lifecycle Surefire reports in `/private/tmp/rdf4j-term-kind-filter.ybbubR/evidence`.
 

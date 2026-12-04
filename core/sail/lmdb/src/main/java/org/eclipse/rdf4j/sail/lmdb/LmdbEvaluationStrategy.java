@@ -29,6 +29,7 @@ import org.eclipse.rdf4j.query.Dataset;
 import org.eclipse.rdf4j.query.QueryEvaluationException;
 import org.eclipse.rdf4j.query.algebra.ArbitraryLengthPath;
 import org.eclipse.rdf4j.query.algebra.Distinct;
+import org.eclipse.rdf4j.query.algebra.Filter;
 import org.eclipse.rdf4j.query.algebra.Graph;
 import org.eclipse.rdf4j.query.algebra.Group;
 import org.eclipse.rdf4j.query.algebra.Join;
@@ -61,6 +62,7 @@ import org.eclipse.rdf4j.sail.lmdb.evaluation.LmdbGroupCountHistogram;
 import org.eclipse.rdf4j.sail.lmdb.evaluation.LmdbIndexedDistinct;
 import org.eclipse.rdf4j.sail.lmdb.evaluation.LmdbIndexedDistinctCount;
 import org.eclipse.rdf4j.sail.lmdb.evaluation.LmdbIndexedExistsCount;
+import org.eclipse.rdf4j.sail.lmdb.evaluation.LmdbIndexedFilteredCount;
 import org.eclipse.rdf4j.sail.lmdb.evaluation.LmdbWeightedGroup;
 
 /**
@@ -78,6 +80,7 @@ final class LmdbEvaluationStrategy extends DefaultEvaluationStrategy {
 	private static final String CATALOG_ENUMERATION = "catalogEnumeration";
 
 	private final LmdbSailDataset statementSource;
+	private final EvaluationStatistics stockFilterStatistics;
 	private final boolean pinnedStatementSource;
 
 	LmdbEvaluationStrategy(TripleSource tripleSource, Dataset dataset, FederatedServiceResolver serviceResolver,
@@ -85,6 +88,11 @@ final class LmdbEvaluationStrategy extends DefaultEvaluationStrategy {
 		super(tripleSource, dataset, serviceResolver, iterationCacheSyncTreshold, evaluationStatistics,
 				trackResultSize);
 		this.statementSource = singleStatementSource(tripleSource);
+		this.stockFilterStatistics = evaluationStatistics != null
+				&& (evaluationStatistics.getClass() == EvaluationStatistics.class
+						|| evaluationStatistics.getClass() == LmdbEvaluationStatistics.class)
+								? evaluationStatistics
+								: null;
 		this.pinnedStatementSource = statementSource != null && statementSource.canReplayStatementRows()
 				&& tripleSource instanceof SailDatasetTripleTermSource source && source.hasStableStatementRelation();
 	}
@@ -310,6 +318,18 @@ final class LmdbEvaluationStrategy extends DefaultEvaluationStrategy {
 		QueryEvaluationStep indexed = LmdbIndexedDistinct.prepare(node, context, tripleSource,
 				() -> preparePartitionedDistinct(node, context));
 		return indexed == null ? preparePartitionedDistinct(node, context) : indexed;
+	}
+
+	@Override
+	protected QueryEvaluationStep prepare(Filter node, QueryEvaluationContext context) {
+		if (stockFilterStatistics != null && !isTrackResultSize() && !isTrackTime()) {
+			var indexed = LmdbIndexedFilteredCount.prepare(node, context, tripleSource, stockFilterStatistics,
+					() -> super.prepare(node, context));
+			if (indexed != null) {
+				return indexed;
+			}
+		}
+		return super.prepare(node, context);
 	}
 
 	@Override

@@ -400,17 +400,7 @@ class LmdbStatementIterator extends AbstractCloseableIteration<Statement>
 
 	/** An unsupported index ID must still reach the ordinary statement and FILTER path. */
 	static boolean rejectsTermKind(long id, int requiredKind) {
-		int actualKind = ValueIds.termKind(id);
-		if (actualKind == requiredKind || actualKind == ValueIds.TERM_KIND_UNKNOWN
-				|| actualKind == ValueIds.TERM_KIND_POINTER) {
-			return false;
-		}
-		if (ValueIds.isReference(id)) {
-			return ValueIds.referenceOrdinal(id) != 0L;
-		}
-		// Reserved inline codes are not proof of the term needed by the FILTER.
-		int type = ValueIds.getIdType(id);
-		return type == ValueIds.T_DOUBLE || type >= ValueIds.T_INTEGER && type <= ValueIds.T_ORD_NON_POSITIVE_INTEGER;
+		return ValueIds.termKind(id) != requiredKind && ValueIds.hasKnownStoredTermKind(id);
 	}
 
 	private static boolean holdsSameTerm(long[] quad, int fields) {

@@ -13,6 +13,7 @@ package org.eclipse.rdf4j.query.algebra.evaluation.iterator;
 
 import java.util.function.Function;
 
+import org.eclipse.rdf4j.common.annotation.InternalUseOnly;
 import org.eclipse.rdf4j.query.BindingSet;
 import org.eclipse.rdf4j.query.algebra.Filter;
 import org.eclipse.rdf4j.query.algebra.evaluation.EvaluationStrategy;
@@ -91,6 +92,18 @@ public final class FilterCondition {
 		} finally {
 			if (telemetry) {
 				evaluationNanos += Math.max(0, System.nanoTime() - started);
+			}
+		}
+	}
+
+	/** Records logical rows for an already proven predicate result without reporting scalar evaluations. */
+	@InternalUseOnly
+	public void recordKnownOutcome(boolean accepted, long occurrences) {
+		if (recordOutcomes) {
+			if (accepted) {
+				recordedPassed += occurrences;
+			} else {
+				recordedFiltered += occurrences;
 			}
 		}
 	}

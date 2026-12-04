@@ -17,6 +17,7 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.function.BiConsumer;
 import java.util.function.Supplier;
+import java.util.function.UnaryOperator;
 
 import org.eclipse.rdf4j.common.annotation.InternalUseOnly;
 import org.eclipse.rdf4j.common.iteration.CloseableIteration;
@@ -36,13 +37,18 @@ import org.eclipse.rdf4j.query.algebra.GroupElem;
 import org.eclipse.rdf4j.query.algebra.StatementPattern;
 import org.eclipse.rdf4j.query.algebra.ValueExpr;
 import org.eclipse.rdf4j.query.algebra.Var;
+import org.eclipse.rdf4j.query.algebra.evaluation.ArrayBindingSet;
+import org.eclipse.rdf4j.query.algebra.evaluation.QueryBindingSet;
 import org.eclipse.rdf4j.query.algebra.evaluation.QueryEvaluationStep;
 import org.eclipse.rdf4j.query.algebra.evaluation.TripleSource;
 import org.eclipse.rdf4j.query.algebra.evaluation.impl.GraphFrameBindings;
 import org.eclipse.rdf4j.query.algebra.evaluation.impl.QueryEvaluationContext;
+import org.eclipse.rdf4j.query.algebra.evaluation.impl.evaluationsteps.ScopedUnionInput;
 import org.eclipse.rdf4j.query.algebra.evaluation.iterator.CancellationPoints;
 import org.eclipse.rdf4j.query.algebra.evaluation.util.ExternalValuePreparation;
 import org.eclipse.rdf4j.query.explanation.TelemetryMetricNames;
+import org.eclipse.rdf4j.query.impl.EmptyBindingSet;
+import org.eclipse.rdf4j.query.impl.MapBindingSet;
 import org.eclipse.rdf4j.sail.lmdb.LmdbPrefixRunCursor;
 import org.eclipse.rdf4j.sail.lmdb.evaluation.codegen.KernelQueryCancelledException;
 import org.eclipse.rdf4j.sail.lmdb.evaluation.codegen.KernelRuntime;
@@ -81,9 +87,15 @@ public final class LmdbIndexedDistinctCount {
 	}
 
 	static CountPlan plan(Group group, QueryEvaluationContext context, TripleSource tripleSource) {
+		return group.getClass() == Group.class && group.getArg() instanceof StatementPattern statement
+				? plan(group, statement, context, tripleSource)
+				: null;
+	}
+
+	static CountPlan plan(Group group, StatementPattern statement, QueryEvaluationContext context,
+			TripleSource tripleSource) {
 		if (group.getClass() != Group.class || group.isVariableScopeChange()
-				|| group.getGroupBindingNames().size() != 1
-				|| group.getGroupElements().isEmpty() || !(group.getArg() instanceof StatementPattern statement)
+				|| group.getGroupBindingNames().size() != 1 || group.getGroupElements().isEmpty()
 				|| statement.getClass() != StatementPattern.class || !context.allowsDirectVariableReads()) {
 			return null;
 		}
@@ -190,6 +202,28 @@ public final class LmdbIndexedDistinctCount {
 						bindings, buffer));
 	}
 
+	/** Collects only admitted grouped results, using the same scan, ownership and fallback as other counted groups. */
+	static QueryEvaluationStep filteredGroups(CountPlan plan, Group group, QueryEvaluationContext context,
+			QueryEvaluationStep ordinary, UnaryOperator<GroupBuffer> filter) {
+		GroupOutput output = plan.output(context);
+		QueryEvaluationStep indexed = onEmptyInput(plan, ordinary, bindings -> {
+			if (!acceptsEmptyGroupInput(plan.pattern(), bindings) || ScopedUnionInput.tracksClearedSiblingInputs()) {
+				return ordinary.evaluate(bindings);
+			}
+			return new BufferedCountIteration(plan.scan(), plan.secondScan(), group, output, ordinary, bindings,
+					() -> filter.apply(new GroupRows(plan.scan(), output)));
+		});
+		return bindings -> stockInvocationBindings(bindings)
+				? indexed.evaluate(bindings)
+				: ordinary.evaluate(bindings);
+	}
+
+	private static boolean stockInvocationBindings(BindingSet bindings) {
+		Class<?> type = bindings.getClass();
+		return bindings == EmptyBindingSet.getInstance() || type == ArrayBindingSet.class
+				|| type == MapBindingSet.class || type == QueryBindingSet.class;
+	}
+
 	private static QueryEvaluationStep onEmptyInput(CountPlan plan, QueryEvaluationStep ordinary,
 			QueryEvaluationStep indexed) {
 		// Like ordinary GROUP evaluation, open the input only when the first result is requested.
@@ -237,6 +271,9 @@ public final class LmdbIndexedDistinctCount {
 		void append(long groupId, long rows, long distinct, long secondDistinct);
 
 		BindingSet next();
+
+		default void finishInput() {
+		}
 	}
 
 	private record CountSetter(CountKind kind, BiConsumer<Value, MutableBindingSet> setter) {
@@ -485,7 +522,13 @@ public final class LmdbIndexedDistinctCount {
 			cancellation.check();
 			QueryExecutionContext.throwIfHeavyOperatorExecutionDisabled(OPERATOR_NAME);
 			GroupBuffer collected = buffer.get();
-			if (!collectCounts(collected)) {
+			boolean available;
+			try {
+				available = collectCounts(collected);
+			} finally {
+				collected.finishInput();
+			}
+			if (!available) {
 				cancellation.check();
 				openFallback();
 				return;

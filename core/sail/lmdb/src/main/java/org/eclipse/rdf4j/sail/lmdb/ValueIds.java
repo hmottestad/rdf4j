@@ -12,6 +12,7 @@
 package org.eclipse.rdf4j.sail.lmdb;
 
 import org.eclipse.rdf4j.common.annotation.Experimental;
+import org.eclipse.rdf4j.common.annotation.InternalUseOnly;
 import org.eclipse.rdf4j.model.base.CoreDatatype;
 
 /**
@@ -341,6 +342,19 @@ public class ValueIds {
 		case T_TRIPLE -> TERM_KIND_TRIPLE;
 		default -> isInlined(id) ? TERM_KIND_LITERAL : TERM_KIND_UNKNOWN;
 		};
+	}
+
+	/** Whether the stored ID encoding proves the RDF kind without a value-store lookup. */
+	@InternalUseOnly
+	public static boolean hasKnownStoredTermKind(long id) {
+		if (id == -1L) {
+			return false;
+		}
+		int type = getIdType(id);
+		if (type >= T_URI && type <= T_CORE_LITERAL) {
+			return referenceOrdinal(id) != 0L;
+		}
+		return type == T_DOUBLE || type >= T_INTEGER && type <= T_ORD_NON_POSITIVE_INTEGER;
 	}
 
 	@Experimental
