@@ -10,8 +10,8 @@ The starting points are `LmdbNativeAggregatePlanner`, `NativeGroupStep` and `Nat
 
 ## Progress
 
-- [ ] in_progress — Reproduce native analytical query work.
-- [ ] Validate and migrate predicate namespace grouping.
+- [x] Reproduce native analytical query work.
+- [ ] in_progress — Validate and migrate predicate namespace grouping.
 - [ ] Validate and migrate aligned DISTINCT counts.
 - [ ] Profile class linkage and sparse controls.
 - [ ] Evaluate counted joins and domain difference.
@@ -40,6 +40,10 @@ On December 4, 2026, the user chose namespace grouping first and aligned DISTINC
 
 On the earlier native-enabled TRAIN probe, the out-degree histogram already used the run-count histogram and class linkage already used the type matrix. Namespace grouping had a native adjacency classifier whose reduction loop already consumed a prefix cursor. The ordinary index still needs its own cost and telemetry.
 
+On the exact starting branch, two Q12 tests failed. An unforced ordinary-index query selected `irAggregateInterpreted`. In a separate adjacency-enabled case, the namespace classifier planned a language-tagged regex pattern even though SPARQL REPLACE requires a simple string. See `/private/tmp/rdf4j-native-q12-b6.OcdhSb/red/evidence.txt`. The Q11 baseline returned the correct typed counts including quads in multiple graphs, but its eligible native GROUP strategies had no aligned prefix scan. The focused run reported one failure. See `/private/tmp/rdf4j-native-aligned-prefix-b6.O0U7KM/red/evidence.txt`.
+
 ## Outcomes and retrospective
 
-The branch switch and native implementation scope are established. Record accepted native measurements and verification at each milestone.
+Q12 now admits the ordinary predicate-leading index in the native classifier and validates the string operands to REPLACE. A bounded distinct-prefix probe prices small predicate domains on the actual query snapshot. Optimized-plan inspection opens no cursor. The actual reduction reads exact predicate multiplicities and reports ordinary B-tree access separately from adjacency metadata.
+
+The exact native Q12 patch passed 56 focused tests, including the two prior failures, memory and cancellation. On the full 14,561,110-statement corpus the normal native chooser opened `predicatePlaneGroups` on `posc`. The cost probe visited 116 predicates and examined 14,848 raw keys. The reducer classified all 116 predicates and returned the same 12 ordered, typed results as the original. The warmed, reversed-order comparison against `b6d31308f5` measured 10.744 s versus 16.121 ms full-result elapsed, 10.678 s versus 16.112 ms query-thread CPU, and 7.199 GB versus 3.871 MB allocated. The original plain execution opened the compiled wildcard aggregate. An independent executed explanation used its interpreted counterpart and recorded one BIND per statement. See `/private/tmp/rdf4j-native-analytics-b6.i9tTer/q12-sealed-native-abba/q12/summary.json` and `/private/tmp/rdf4j-native-q12-b6.OcdhSb/sealed/verified-gate.txt`. Fallback retirement and final combined validation follow separately.

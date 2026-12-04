@@ -1131,17 +1131,21 @@ final class LmdbNativeAggregatePlanner extends LmdbNativeAggregateFilterCompiler
 
 	/**
 	 * Recognizes a single unrestricted pattern grouped by the ANALYTICS predicate-namespace expression. Every supported
-	 * aggregate channel is reducible from one authoritative predicate-plane row, so no statement or fiber is decoded.
+	 * aggregate channel is reducible from one counted predicate run, either from adjacency metadata or a leading
+	 * predicate index. The reducer needs only the predicate identity and its exact statement multiplicity.
 	 */
 	private QueryEvaluationStep tryPredicatePlaneGroups(Group group, TupleExpr originalExpr) {
-		if (group.getGroupBindingNames().size() != 1 || group.getGroupElements().isEmpty()
-				|| !(group.getArg() instanceof Extension)) {
+		if (group.getClass() != Group.class || group.getGroupBindingNames().size() != 1
+				|| group.getGroupElements().isEmpty() || group.getArg().getClass() != Extension.class) {
 			return null;
 		}
 		String keyName = group.getGroupBindingNames().iterator().next();
 		Extension extension = (Extension) group.getArg();
-		if (extension.getElements().size() != 1 || !extension.getElements().get(0).getName().equals(keyName)
-				|| !(extension.getArg() instanceof StatementPattern)) {
+		if (extension.getElements().size() != 1 || extension.getArg().getClass() != StatementPattern.class) {
+			return null;
+		}
+		ExtensionElem classifier = extension.getElements().get(0);
+		if (classifier.getClass() != ExtensionElem.class || !keyName.equals(classifier.getName())) {
 			return null;
 		}
 		StatementPattern pattern = (StatementPattern) extension.getArg();
@@ -1152,45 +1156,46 @@ final class LmdbNativeAggregatePlanner extends LmdbNativeAggregateFilterCompiler
 		Var subject = pattern.getSubjectVar();
 		Var predicate = pattern.getPredicateVar();
 		Var object = pattern.getObjectVar();
-		if (subject.hasValue() || predicate.hasValue() || object.hasValue()
+		if (!plainNamespaceVariable(subject) || !plainNamespaceVariable(predicate) || !plainNamespaceVariable(object)
 				|| subject.getName().equals(predicate.getName()) || subject.getName().equals(object.getName())
 				|| predicate.getName().equals(object.getName())
-				|| !isPredicateNamespaceExpression(extension.getElements().get(0).getExpr(), predicate.getName())) {
+				|| !isPredicateNamespaceExpression(classifier.getExpr(), predicate.getName())) {
 			return null;
 		}
 
-		java.util.HashSet<String> patternNames = new java.util.HashSet<>();
-		patternNames.add(subject.getName());
-		patternNames.add(predicate.getName());
-		patternNames.add(object.getName());
+		Set<String> patternNames = Set.of(subject.getName(), predicate.getName(), object.getName());
+		if (patternNames.contains(keyName)) {
+			return null;
+		}
+		Set<String> outputNames = new HashSet<>();
+		outputNames.add(keyName);
 		LmdbNativePredicatePlaneGroups.Channel[] channels = new LmdbNativePredicatePlaneGroups.Channel[group
 				.getGroupElements()
 				.size()];
 		for (int i = 0; i < channels.length; i++) {
 			GroupElem elem = group.getGroupElements().get(i);
-			if (!(elem.getOperator() instanceof Count)) {
+			if (elem.getClass() != GroupElem.class || !outputNames.add(elem.getName())
+					|| elem.getOperator().getClass() != Count.class) {
 				return null;
 			}
 			Count count = (Count) elem.getOperator();
+			if (count.getArg() != null && (!(count.getArg() instanceof Var variable)
+					|| !plainNamespaceVariable(variable) || !patternNames.contains(variable.getName()))) {
+				return null;
+			}
 			LmdbNativePredicatePlaneGroups.ChannelKind kind;
 			if (count.isDistinct()) {
-				if (!(count.getArg() instanceof Var)
-						|| !((Var) count.getArg()).getName().equals(predicate.getName())) {
+				if (!(count.getArg() instanceof Var variable) || !predicate.getName().equals(variable.getName())) {
 					return null;
 				}
 				kind = LmdbNativePredicatePlaneGroups.ChannelKind.DISTINCT_PREDICATES;
 			} else {
-				if (count.getArg() != null && (!(count.getArg() instanceof Var)
-						|| !patternNames.contains(((Var) count.getArg()).getName()))) {
-					return null;
-				}
 				kind = LmdbNativePredicatePlaneGroups.ChannelKind.ROWS;
 			}
 			channels[i] = new LmdbNativePredicatePlaneGroups.Channel(elem.getName(), kind);
 		}
-		LmdbPrefixRunPlan plan = source.prefixRunPlan(new int[] { TripleIndex.PRED_IDX }, UNKNOWN, UNKNOWN, UNKNOWN,
-				UNKNOWN);
-		if (plan == null || !plan.usesAdjacency()) {
+		LmdbPrefixRunPlan plan = LmdbNativePredicatePlaneGroups.plan(source);
+		if (plan == null) {
 			return null;
 		}
 		return new LmdbNativePredicatePlaneGroups(source, plan, keyName, channels,
@@ -1199,24 +1204,25 @@ final class LmdbNativeAggregatePlanner extends LmdbNativeAggregateFilterCompiler
 				context);
 	}
 
-	private static boolean isPredicateNamespaceExpression(ValueExpr expression, String predicateName) {
-		if (!(expression instanceof FunctionCall)) {
-			return false;
-		}
-		FunctionCall call = (FunctionCall) expression;
-		if (LmdbNativeFunctionLibrary.entry(call) == null || !FN.REPLACE.stringValue().equals(call.getURI())
-				|| call.getArgs().size() != 3
-				|| !(call.getArgs().get(0) instanceof Str)
-				|| !(((Str) call.getArgs().get(0)).getArg() instanceof Var)
-				|| !((Var) ((Str) call.getArgs().get(0)).getArg()).getName().equals(predicateName)) {
-			return false;
-		}
-		return literalLabel(call.getArgs().get(1), "[^/#]+$") && literalLabel(call.getArgs().get(2), "");
+	private static boolean plainNamespaceVariable(Var variable) {
+		return variable.getClass() == Var.class && !variable.hasValue() && !variable.isConstant();
 	}
 
-	private static boolean literalLabel(ValueExpr expression, String expected) {
-		return expression instanceof ValueConstant && ((ValueConstant) expression).getValue() instanceof Literal
-				&& ((Literal) ((ValueConstant) expression).getValue()).getLabel().equals(expected);
+	private static boolean isPredicateNamespaceExpression(ValueExpr expression, String predicateName) {
+		if (!(expression instanceof FunctionCall call) || !FN.REPLACE.stringValue().equals(call.getURI())
+				|| LmdbNativeFunctionLibrary.entry(call) == null || call.getArgs().size() != 3
+				|| call.getArgs().get(0).getClass() != Str.class
+				|| !(((Str) call.getArgs().get(0)).getArg() instanceof Var variable)
+				|| !plainNamespaceVariable(variable) || !predicateName.equals(variable.getName())) {
+			return false;
+		}
+		return simpleLiteralLabel(call.getArgs().get(1), "[^/#]+$") && simpleLiteralLabel(call.getArgs().get(2), "");
+	}
+
+	private static boolean simpleLiteralLabel(ValueExpr expression, String expected) {
+		return expression.getClass() == ValueConstant.class
+				&& ((ValueConstant) expression).getValue() instanceof Literal literal
+				&& QueryEvaluationUtility.isSimpleLiteral(literal) && expected.equals(literal.getLabel());
 	}
 
 	/**
