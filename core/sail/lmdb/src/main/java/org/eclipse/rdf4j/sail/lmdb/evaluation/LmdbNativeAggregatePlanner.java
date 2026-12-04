@@ -43,7 +43,6 @@ import org.eclipse.rdf4j.query.algebra.Datatype;
 import org.eclipse.rdf4j.query.algebra.Difference;
 import org.eclipse.rdf4j.query.algebra.Distinct;
 import org.eclipse.rdf4j.query.algebra.EmptySet;
-import org.eclipse.rdf4j.query.algebra.Exists;
 import org.eclipse.rdf4j.query.algebra.Extension;
 import org.eclipse.rdf4j.query.algebra.ExtensionElem;
 import org.eclipse.rdf4j.query.algebra.Filter;
@@ -59,7 +58,6 @@ import org.eclipse.rdf4j.query.algebra.IsURI;
 import org.eclipse.rdf4j.query.algebra.Join;
 import org.eclipse.rdf4j.query.algebra.LeftJoin;
 import org.eclipse.rdf4j.query.algebra.MultiProjection;
-import org.eclipse.rdf4j.query.algebra.Not;
 import org.eclipse.rdf4j.query.algebra.Order;
 import org.eclipse.rdf4j.query.algebra.OrderElem;
 import org.eclipse.rdf4j.query.algebra.Projection;
@@ -1343,7 +1341,7 @@ final class LmdbNativeAggregatePlanner extends LmdbNativeAggregateFilterCompiler
 		StatementPattern differenceWitness = null;
 		if (condition instanceof NegatedNativeBooleanFilter not && not.errorFreeOperand
 				&& possibleDifference != null) {
-			differenceWitness = stockNotExistsWitness(possibleDifference);
+			differenceWitness = LmdbIndexedExistsCount.stockNotExistsWitness(possibleDifference);
 			if (differenceWitness != null) {
 				condition = not.delegate;
 			}
@@ -1397,45 +1395,6 @@ final class LmdbNativeAggregatePlanner extends LmdbNativeAggregateFilterCompiler
 		return new LmdbNativeExistsIntersection(outer, outerPlan, outerField, existsPlan, existsField, existsSubj,
 				existsPred, existsObj, UNKNOWN, aggregates[0].name, difference,
 				difference ? algebraEstimate(differenceWitness) : Double.POSITIVE_INFINITY);
-	}
-
-	private static StatementPattern stockNotExistsWitness(Group group) {
-		if (group.getClass() != Group.class || group.isVariableScopeChange()
-				|| !group.getGroupBindingNames().isEmpty() || group.getGroupElements().size() != 1
-				|| !(group.getArg() instanceof Filter filter) || filter.getClass() != Filter.class
-				|| filter.isVariableScopeChange() || !(filter.getArg() instanceof StatementPattern left)
-				|| !(filter.getCondition() instanceof Not not) || not.getClass() != Not.class
-				|| !(not.getArg() instanceof Exists exists) || exists.getClass() != Exists.class
-				|| !(exists.getSubQuery() instanceof StatementPattern right)) {
-			return null;
-		}
-		GroupElem element = group.getGroupElements().getFirst();
-		return element.getClass() == GroupElem.class && element.getName() != null
-				&& element.getOperator() instanceof Count count && count.getClass() == Count.class
-				&& count.isDistinct() && count.getArg() instanceof Var variable && plainDomainVar(variable)
-				&& !variable.hasValue() && !variable.isConstant()
-				&& FilterBindingScope.resolve(filter).allows(variable.getName())
-				&& stockDomainPattern(left) && stockDomainPattern(right) ? right : null;
-	}
-
-	private static boolean stockDomainPattern(StatementPattern pattern) {
-		if (pattern.getClass() != StatementPattern.class || pattern.isVariableScopeChange()
-				|| pattern.getScope() != StatementPattern.Scope.DEFAULT_CONTEXTS || pattern.getContextVar() != null) {
-			return false;
-		}
-		// A raw ordered domain can't enforce equality between repeated local or correlated fields.
-		Set<String> names = new HashSet<>();
-		for (Var variable : pattern.getVarList()) {
-			if (!plainDomainVar(variable) || !names.add(variable.getName())) {
-				return false;
-			}
-		}
-		return true;
-	}
-
-	private static boolean plainDomainVar(Var variable) {
-		return variable.getClass() == Var.class && variable.getName() != null && !variable.hasApiInputOrigin()
-				&& !variable.isVariableScopeChange() && variable.getGraphContextDepth() == 0;
 	}
 
 	private long existsConstant(Term term, boolean isCorrelatedField) {

@@ -147,7 +147,9 @@ class LmdbIndexedExistsCountTest {
 			TupleQuery negated = connection.prepareTupleQuery(NODE_QUERY.replace("FILTER EXISTS", "FILTER NOT EXISTS"));
 			negated.setIncludeInferred(false);
 			assertCount(negated, 1);
-			assertThat(LmdbPrefixRunPlan.OPENED.get() - opened).isEqualTo(2);
+			assertThat(LmdbPrefixRunPlan.OPENED.get())
+					.as("ordinary NOT EXISTS leaves prefix-domain ownership to native evaluation")
+					.isEqualTo(opened);
 			assertThat(LmdbPrefixRunPlan.ADJACENCY_OPENED.get()).isEqualTo(adjacency);
 		}
 	}
@@ -239,10 +241,10 @@ class LmdbIndexedExistsCountTest {
 			connection.commit();
 
 			assertSparseCount(connection, OBJECT_QUERY, 2);
-			assertSparseCount(connection, OBJECT_QUERY.replace("FILTER EXISTS", "FILTER NOT EXISTS"), 1);
+			assertRetiredCount(connection, OBJECT_QUERY.replace("FILTER EXISTS", "FILTER NOT EXISTS"), 1);
 			String seekBeyondLast = OBJECT_QUERY.replace("ex:p", "ex:sparse");
 			assertSparseCount(connection, seekBeyondLast, 1);
-			assertSparseCount(connection, seekBeyondLast.replace("FILTER EXISTS", "FILTER NOT EXISTS"), 1);
+			assertRetiredCount(connection, seekBeyondLast.replace("FILTER EXISTS", "FILTER NOT EXISTS"), 1);
 		}
 	}
 
@@ -621,6 +623,14 @@ class LmdbIndexedExistsCountTest {
 		assertThat(LmdbPrefixRunPlan.OPENED.get() - opened).isEqualTo(2L);
 		assertThat(LmdbPrefixRunPlan.PREFIXES_EMITTED.get() - runs).as("bounded alignment across the unmatched range")
 				.isLessThan(256L);
+	}
+
+	private static void assertRetiredCount(RepositoryConnection connection, String sparql, long count) {
+		long opened = LmdbPrefixRunPlan.OPENED.get();
+		TupleQuery query = connection.prepareTupleQuery(sparql);
+		query.setIncludeInferred(false);
+		assertCount(query, count);
+		assertThat(LmdbPrefixRunPlan.OPENED.get()).isEqualTo(opened);
 	}
 
 	private static IRI iri(String localName) {

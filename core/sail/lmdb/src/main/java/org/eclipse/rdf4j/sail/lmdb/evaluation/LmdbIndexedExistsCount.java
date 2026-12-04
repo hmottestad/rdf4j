@@ -13,8 +13,11 @@ package org.eclipse.rdf4j.sail.lmdb.evaluation;
 
 import static org.eclipse.rdf4j.sail.lmdb.evaluation.LmdbIndexedDistinctCount.BUILD_CHECKPOINT_INTERVAL;
 import static org.eclipse.rdf4j.sail.lmdb.evaluation.LmdbIndexedDistinctCount.OPERATOR_NAME;
+import static org.eclipse.rdf4j.sail.lmdb.evaluation.NativeLmdbQuerySource.UNKNOWN_ID;
 
 import java.io.IOException;
+import java.util.HashSet;
+import java.util.Set;
 import java.util.function.BiConsumer;
 import java.util.function.Supplier;
 
@@ -42,10 +45,12 @@ import org.eclipse.rdf4j.query.algebra.Var;
 import org.eclipse.rdf4j.query.algebra.evaluation.QueryEvaluationStep;
 import org.eclipse.rdf4j.query.algebra.evaluation.TripleSource;
 import org.eclipse.rdf4j.query.algebra.evaluation.impl.QueryEvaluationContext;
+import org.eclipse.rdf4j.query.algebra.evaluation.impl.evaluationsteps.OrderedEvaluation;
 import org.eclipse.rdf4j.query.algebra.evaluation.impl.evaluationsteps.ScopedUnionInput;
 import org.eclipse.rdf4j.query.algebra.evaluation.iterator.CancellationPoints;
 import org.eclipse.rdf4j.query.algebra.helpers.FilterBindingScope;
 import org.eclipse.rdf4j.sail.lmdb.LmdbPrefixRunCursor;
+import org.eclipse.rdf4j.sail.lmdb.LmdbPrefixRunPlan;
 import org.eclipse.rdf4j.sail.lmdb.evaluation.codegen.KernelQueryCancelledException;
 
 /** Counts a distinct shared statement term using two ordinary ordered index cursors. */
@@ -107,6 +112,9 @@ public final class LmdbIndexedExistsCount {
 				|| innerScan.plan().usesAdjacency()) {
 			return null;
 		}
+		if (negated && coveredByNativeDifference(group, outer, outerScan, outerField, innerScan, innerField)) {
+			return null;
+		}
 
 		Plan plan = new Plan(outerPattern, outerScan, innerScan, outerField, innerField, negated);
 		QueryEvaluationStep ordinary = fallback.get();
@@ -143,6 +151,75 @@ public final class LmdbIndexedExistsCount {
 			}
 		}
 		return true;
+	}
+
+	private static boolean coveredByNativeDifference(Group group, StatementPattern leftPattern,
+			LmdbSinglePatternPrefix.Scan left, int leftField, LmdbSinglePatternPrefix.Scan right, int rightField) {
+		if (stockNotExistsWitness(group) == null || OrderedEvaluation.isRequired(group)
+				|| leftPattern.getVarList().stream().anyMatch(var -> var.hasValue() && !var.isAnonymous())
+				|| !exactDifferencePrefix(left.plan(), leftField, left.subject(), left.predicate(), left.object())
+				|| !exactDifferencePrefix(right.plan(), rightField, right.subject(), right.predicate(),
+						right.object())) {
+			return false;
+		}
+		var leftSource = left.source();
+		var rightSource = right.source();
+		return leftSource.idSpace() == rightSource.idSpace() && leftSource.pinnedLmdbSweepProfile() != null
+				&& (leftSource == rightSource || rightSource.pinnedLmdbSweepProfile() != null);
+	}
+
+	/** Stock scalar NOT EXISTS shape shared with the native ordered-domain candidate. */
+	static StatementPattern stockNotExistsWitness(Group group) {
+		if (group.getClass() != Group.class || group.isVariableScopeChange()
+				|| !group.getGroupBindingNames().isEmpty() || group.getGroupElements().size() != 1
+				|| !(group.getArg() instanceof Filter filter) || filter.getClass() != Filter.class
+				|| filter.isVariableScopeChange() || !(filter.getArg() instanceof StatementPattern left)
+				|| !(filter.getCondition() instanceof Not not) || not.getClass() != Not.class
+				|| !(not.getArg() instanceof Exists exists) || exists.getClass() != Exists.class
+				|| !(exists.getSubQuery() instanceof StatementPattern right)) {
+			return null;
+		}
+		GroupElem element = group.getGroupElements().getFirst();
+		return element.getClass() == GroupElem.class && element.getName() != null
+				&& element.getOperator() instanceof Count count && count.getClass() == Count.class
+				&& count.isDistinct() && count.getArg() instanceof Var variable && plainDomainVar(variable)
+				&& !variable.hasValue() && !variable.isConstant()
+				&& FilterBindingScope.resolve(filter).allows(variable.getName())
+				&& stockDomainPattern(left) && stockDomainPattern(right) ? right : null;
+	}
+
+	private static boolean stockDomainPattern(StatementPattern pattern) {
+		if (pattern.getClass() != StatementPattern.class || pattern.isVariableScopeChange()
+				|| pattern.getScope() != StatementPattern.Scope.DEFAULT_CONTEXTS || pattern.getContextVar() != null) {
+			return false;
+		}
+		// A raw ordered domain can't enforce equality between repeated local or correlated fields.
+		Set<String> names = new HashSet<>();
+		for (Var variable : pattern.getVarList()) {
+			if (!plainDomainVar(variable) || !names.add(variable.getName())) {
+				return false;
+			}
+		}
+		return true;
+	}
+
+	private static boolean plainDomainVar(Var variable) {
+		return variable.getClass() == Var.class && variable.getName() != null && !variable.hasApiInputOrigin()
+				&& !variable.isVariableScopeChange() && variable.getGraphContextDepth() == 0;
+	}
+
+	static boolean exactDifferencePrefix(LmdbPrefixRunPlan order, int field, long subject, long predicate,
+			long object) {
+		int bindings = (subject == UNKNOWN_ID ? 0 : 1) + (predicate == UNKNOWN_ID ? 0 : 1)
+				+ (object == UNKNOWN_ID ? 0 : 1);
+		// Every fixed term must precede the streamed field, including terms the index may treat as unbound.
+		if (order == null || order.usesAdjacency() || order.prefixLength() != bindings + 1
+				|| order.hasKeyRange() || order.wholePlaneCount() || order.acceptedContexts() != null
+				|| order.namedContextsOnly()) {
+			return false;
+		}
+		int[] fields = order.prefixFields();
+		return fields.length == 1 && fields[0] == field;
 	}
 
 	private record Plan(LmdbSinglePatternPrefix pattern, LmdbSinglePatternPrefix.Scan outer,

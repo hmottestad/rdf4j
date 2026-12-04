@@ -147,17 +147,10 @@ final class LmdbNativeExistsIntersection {
 
 	private record Domain(LmdbPrefixRunPlan order, int field, long subject, long predicate, long object) {
 		static Domain plan(RowState row, int field, long subject, long predicate, long object) {
-			int bindings = (subject == UNKNOWN ? 0 : 1) + (predicate == UNKNOWN ? 0 : 1) + (object == UNKNOWN ? 0 : 1);
-			int[] fields = { field };
-			var order = row.source.prefixRunPlan(fields, subject, predicate, object, UNKNOWN);
-			// Verify that every fixed term really is enforced in the physical range, including when a store's
-			// prefix planner treats some ids as unbound.
-			if (order == null || order.usesAdjacency() || order.prefixLength() != bindings + 1
-					|| !Arrays.equals(order.prefixFields(), fields) || order.hasKeyRange() || order.wholePlaneCount()
-					|| order.acceptedContexts() != null || order.namedContextsOnly()) {
-				return null;
-			}
-			return new Domain(order, field, subject, predicate, object);
+			var order = row.source.prefixRunPlan(new int[] { field }, subject, predicate, object, UNKNOWN);
+			return LmdbIndexedExistsCount.exactDifferencePrefix(order, field, subject, predicate, object)
+					? new Domain(order, field, subject, predicate, object)
+					: null;
 		}
 
 		LmdbPrefixRunCursor open(RowState row, CursorCancellation cancellation, String label) throws IOException {
