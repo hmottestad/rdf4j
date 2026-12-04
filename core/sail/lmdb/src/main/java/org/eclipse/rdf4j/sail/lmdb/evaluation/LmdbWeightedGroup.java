@@ -49,6 +49,7 @@ import org.eclipse.rdf4j.query.algebra.Count;
 import org.eclipse.rdf4j.query.algebra.Datatype;
 import org.eclipse.rdf4j.query.algebra.Extension;
 import org.eclipse.rdf4j.query.algebra.ExtensionElem;
+import org.eclipse.rdf4j.query.algebra.Filter;
 import org.eclipse.rdf4j.query.algebra.FunctionCall;
 import org.eclipse.rdf4j.query.algebra.Group;
 import org.eclipse.rdf4j.query.algebra.GroupElem;
@@ -82,6 +83,7 @@ import org.eclipse.rdf4j.query.algebra.evaluation.iterator.GroupIterator;
 import org.eclipse.rdf4j.query.algebra.evaluation.util.QueryEvaluationUtility;
 import org.eclipse.rdf4j.query.algebra.helpers.TupleExprs;
 import org.eclipse.rdf4j.sail.lmdb.LmdbPrefixRunCursor;
+import org.eclipse.rdf4j.sail.lmdb.TripleIndex;
 import org.eclipse.rdf4j.sail.lmdb.ValueStore;
 import org.eclipse.rdf4j.sail.lmdb.evaluation.codegen.KernelQueryCancelledException;
 
@@ -156,6 +158,11 @@ public final class LmdbWeightedGroup {
 		}
 		if (!group.getGroupBindingNames().stream().allMatch(dependencies::binding)
 				|| !acceptsCounts(group, context, dependencies) || dependencies.field < 0) {
+			return null;
+		}
+		// Direct HAVING filters can supply a condition to the native GROUP, where namespace runs are unavailable.
+		if (dependencies.field == TripleIndex.PRED_IDX && !(group.getParentNode() instanceof Filter)
+				&& LmdbPredicateNamespaceGroup.match(group) != null) {
 			return null;
 		}
 

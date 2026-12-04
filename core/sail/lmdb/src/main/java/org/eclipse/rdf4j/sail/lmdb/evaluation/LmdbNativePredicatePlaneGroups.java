@@ -29,6 +29,7 @@ import org.eclipse.rdf4j.query.BindingSet;
 import org.eclipse.rdf4j.query.QueryEvaluationException;
 import org.eclipse.rdf4j.query.algebra.TupleExpr;
 import org.eclipse.rdf4j.query.algebra.evaluation.QueryEvaluationStep;
+import org.eclipse.rdf4j.query.algebra.evaluation.impl.GraphFrameBindings;
 import org.eclipse.rdf4j.query.algebra.evaluation.impl.QueryEvaluationContext;
 import org.eclipse.rdf4j.sail.lmdb.LmdbPrefixRunCursor;
 import org.eclipse.rdf4j.sail.lmdb.LmdbPrefixRunPlan;
@@ -129,12 +130,16 @@ final class LmdbNativePredicatePlaneGroups implements NativeAggregateAlternative
 	@Override
 	public Prepared prepare(RowState row) throws IOException {
 		row.cancellation.check();
-		LmdbPrefixRunPlan runPlan = row.boundMask() != 0L ? null : row.source == source ? plan : plan(row.source);
+		LmdbPrefixRunPlan runPlan = null;
+		if (row.boundMask() == 0L && acceptsBindings(row.base)) {
+			runPlan = row.source == source ? plan : plan(row.source);
+		}
 		if (runPlan == null) {
 			return NativeAggregateAlternative.unpriced(row, LmdbNativeWork.UNKNOWN, originalExpr,
 					LmdbNativeAttemptMetrics.PATH_PREDICATE_PLANE_GROUPS,
 					(bindings, owner) -> NativeAggregateAlternative.decline(originalExpr,
-							LmdbNativeAttemptMetrics.PATH_PREDICATE_PLANE_GROUPS, "predicate run source unavailable"));
+							LmdbNativeAttemptMetrics.PATH_PREDICATE_PLANE_GROUPS,
+							"predicate run scope or source unavailable"));
 		}
 		LmdbNativePredicatePlaneGroups bound = new LmdbNativePredicatePlaneGroups(this, row, runPlan);
 		if (!runPlan.usesAdjacency()) {
@@ -258,10 +263,15 @@ final class LmdbNativePredicatePlaneGroups implements NativeAggregateAlternative
 		return evaluate(bindings, owner, false);
 	}
 
+	private boolean acceptsBindings(BindingSet bindings) {
+		return bindings.isEmpty() && GraphFrameBindings.from(bindings) == GraphFrameBindings.EMPTY
+				&& context.getActiveGraph() == null;
+	}
+
 	private CloseableIteration<BindingSet> evaluate(BindingSet bindings, NativeCancellationToken owner, boolean exact) {
 		NativeCancellationToken cancellation = new NativeCancellationToken(owner);
 		cancellation.check();
-		if (!bindings.isEmpty()) {
+		if (!acceptsBindings(bindings)) {
 			return exact ? NativeAggregateAlternative.decline(originalExpr,
 					LmdbNativeAttemptMetrics.PATH_PREDICATE_PLANE_GROUPS, "native predicate-plane input is correlated")
 					: NativeExecutionContextCarrier.forEvaluation(genericStep().evaluate(bindings), source);

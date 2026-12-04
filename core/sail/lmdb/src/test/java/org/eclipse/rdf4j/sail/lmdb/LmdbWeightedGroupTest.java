@@ -37,9 +37,13 @@ import org.eclipse.rdf4j.query.BindingSet;
 import org.eclipse.rdf4j.query.QueryInterruptedException;
 import org.eclipse.rdf4j.query.QueryLanguage;
 import org.eclipse.rdf4j.query.QueryResults;
+import org.eclipse.rdf4j.query.algebra.Compare;
 import org.eclipse.rdf4j.query.algebra.Extension;
+import org.eclipse.rdf4j.query.algebra.Filter;
 import org.eclipse.rdf4j.query.algebra.Group;
 import org.eclipse.rdf4j.query.algebra.UnaryTupleOperator;
+import org.eclipse.rdf4j.query.algebra.ValueConstant;
+import org.eclipse.rdf4j.query.algebra.Var;
 import org.eclipse.rdf4j.query.algebra.evaluation.function.Function;
 import org.eclipse.rdf4j.query.algebra.evaluation.function.Function.Determinism;
 import org.eclipse.rdf4j.query.algebra.evaluation.function.FunctionRegistry;
@@ -71,6 +75,13 @@ class LmdbWeightedGroupTest {
 	private static final IRI BAD = iri("b/fourth");
 	private static final IRI GRAPH = iri("graph");
 	private static final String REPLACE = "REPLACE(STR(?p), \"[^/#]+$\", \"\")";
+	private static final String NAMESPACE_QUERY = """
+			SELECT ?ns (COUNT(*) AS ?rows) (COUNT(DISTINCT ?p) AS ?predicates)
+			WHERE {
+			  ?s ?p ?o .
+			  BIND(%s AS ?ns)
+			} GROUP BY ?ns ORDER BY ?ns
+			""".formatted(REPLACE);
 	private static final String QUERY = """
 			SELECT ?ns (COUNT(*) AS ?rows) (COUNT(*) AS ?again)
 			  (COUNT(STR(?p)) AS ?expressions) (COUNT(DISTINCT ?p) AS ?predicates)
@@ -89,6 +100,42 @@ class LmdbWeightedGroupTest {
 	void shutDown() {
 		if (repository != null) {
 			repository.shutDown();
+		}
+	}
+
+	@Test
+	void nativeNamespaceShapeUsesOrdinaryGroupWhenNativeEvaluationIsOff() {
+		try (var connection = open(true)) {
+			assertThat(((LmdbStore) repository.getSail()).isNativeQueryEngineEnabled()).isFalse();
+			var expected = ordinary(connection, NAMESPACE_QUERY);
+			long opened = LmdbPrefixRunPlan.OPENED.get();
+			assertThat(evaluate(connection, NAMESPACE_QUERY)).containsExactlyElementsOf(expected)
+					.extracting(row -> row.getValue("ns"), row -> row.getValue("rows"),
+							row -> row.getValue("predicates"))
+					.containsExactly(tuple(VF.createLiteral("urn:weighted-group:/a/"), integer(5), integer(2)),
+							tuple(VF.createLiteral("urn:weighted-group:/b/"), integer(4), integer(2)));
+			assertThat(LmdbPrefixRunPlan.OPENED.get() - opened).as("native-disabled namespace prefix cursors")
+					.isZero();
+		}
+	}
+
+	@Test
+	void namespaceGroupUnderADirectHavingKeepsWeightedInput() {
+		try (var connection = open(true);
+				var dataset = NativeQuerySourceAccess.openExplicitDataset((LmdbStore) repository.getSail())) {
+			var source = new SailDatasetTripleTermSource(VF, dataset);
+			Group group = prepareGroupAlgebra(NAMESPACE_QUERY);
+			String countName = group.getGroupElements().getFirst().getName();
+			Filter having = new Filter(group, new Compare(Var.of(countName), new ValueConstant(integer(4)),
+					Compare.CompareOp.GT));
+			long opened = LmdbPrefixRunPlan.OPENED.get();
+			var step = strategy(source).precompile(having, new QueryEvaluationContext.Minimal(null));
+			assertThat(Iterations.asList(step.evaluate(EmptyBindingSet.getInstance()))).singleElement()
+					.satisfies(row -> {
+						assertThat(row.getValue("ns")).isEqualTo(VF.createLiteral("urn:weighted-group:/a/"));
+						assertThat(row.getValue(countName)).isEqualTo(integer(5));
+					});
+			assertThat(LmdbPrefixRunPlan.OPENED.get() - opened).isEqualTo(1L);
 		}
 	}
 
