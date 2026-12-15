@@ -284,7 +284,7 @@ class TripleStore implements Closeable {
 		final TripleIndex[] best = new TripleIndex[16];
 		final boolean[] range = new boolean[16];
 		/** Prefix masks per statement order and binding mask; a function of the indexes alone, computed once. */
-		private volatile int[][] accessPrefixes;
+		private final int[][] accessPrefixes;
 
 		IndexGeneration(List<TripleIndex> indexes) {
 			this.indexes = List.copyOf(indexes);
@@ -296,12 +296,16 @@ class TripleStore implements Closeable {
 				best[mask] = TripleIndex.getBestIndex(this.indexes, subj, pred, obj, context);
 				range[mask] = best[mask].getPatternScore(subj, pred, obj, context) > 0;
 			}
+			accessPrefixes = accessPrefixes(this);
 		}
 	}
 
 	private IndexGeneration generation(Txn txn) {
+		// Cutover publishes the old generation before the new one. Read in reverse order so a reader cannot
+		// miss the old generation and then observe the new one during the same selection.
+		IndexGeneration current = queryGeneration;
 		IndexGeneration previous = previousQueryGeneration;
-		return previous != null && txn.nativeTransactionId() < indexCutoverTransactionId ? previous : queryGeneration;
+		return previous != null && txn.nativeTransactionId() < indexCutoverTransactionId ? previous : current;
 	}
 
 	@FunctionalInterface
@@ -3730,19 +3734,24 @@ class TripleStore implements Closeable {
 		return selectGeneration(txn, generation -> orderedIndexName(generation, order, subj, pred, obj, context));
 	}
 
+	/**
+	 * Price a pinned reader's scan from immutable Java metadata only. No native handle is accessed here. The physical
+	 * open still validates the transaction under its normal locks. A negative result means that no physical index
+	 * supports the requested order.
+	 */
+	int statementAccessResiduals(Txn txn, StatementOrder order, long subj, long pred, long obj, long context) {
+		txn.ensureSnapshotValid();
+		int mask = boundMask(subj, pred, obj, context);
+		int prefix = generation(txn).accessPrefixes[order == null ? 0 : order.ordinal() + 1][mask];
+		return prefix < 0 ? -1 : Integer.bitCount(mask & ~prefix);
+	}
+
 	/** Snapshot-local index shapes and entry count, captured once during native plan compilation. */
 	NativeLmdbQuerySource.IndexAccessProfile indexAccessProfile(Txn txn, boolean explicit, boolean adjacencyPossible,
 			long adjacencyPredicateWork, long outgoingAdjacencyWork, long incomingAdjacencyWork) {
-		return selectGeneration(txn, generation -> {
-			int[][] prefixes = generation.accessPrefixes;
-			if (prefixes == null) {
-				// The profile copies the table, so every query shares this one.
-				prefixes = accessPrefixes(generation);
-				generation.accessPrefixes = prefixes;
-			}
-			return new NativeLmdbQuerySource.IndexAccessProfile(statTripleCount(txn, explicit), 1, prefixes,
-					adjacencyPossible, adjacencyPredicateWork, outgoingAdjacencyWork, incomingAdjacencyWork);
-		});
+		return selectGeneration(txn, generation -> new NativeLmdbQuerySource.IndexAccessProfile(
+				statTripleCount(txn, explicit), 1, generation.accessPrefixes, adjacencyPossible, adjacencyPredicateWork,
+				outgoingAdjacencyWork, incomingAdjacencyWork));
 	}
 
 	private static int[][] accessPrefixes(IndexGeneration generation) {
